@@ -1,0 +1,125 @@
+% =====================================================================
+%  TRABAJO PRÁCTICO / GUÍA DE EJERCICIOS — UTN Facultad Regional Haedo
+%  Plantilla compacta de un solo archivo: encabezado con datos,
+%  enunciados en recuadro, resolución y resultado final destacado.
+% =====================================================================
+\documentclass[11pt, a4paper]{article}
+
+% ----------------------------------------------------------- Paquetes
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[T1]{fontenc}
+  \usepackage{lmodern}
+\else
+  \usepackage{fontspec}
+\fi
+\usepackage[spanish, es-tabla, es-noshorthands]{babel}
+\usepackage[a4paper, margin=2.2cm, headheight=15pt]{geometry}
+\usepackage{microtype}
+\usepackage[table]{xcolor}
+\usepackage{amsmath, amssymb, mathtools, bm}
+\usepackage{siunitx}
+\sisetup{output-decimal-marker={,}, group-separator={\,}, exponent-product=\cdot, per-mode=symbol}
+\usepackage{graphicx, float, booktabs, tabularx, enumitem}
+\usepackage[font=small, labelfont={bf,sf}]{caption}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18, /pgf/number format/use comma}
+\usepackage{tcolorbox}
+\tcbuselibrary{skins, breakable}
+\usepackage{fancyhdr, lastpage}
+\usepackage{hyperref}
+
+\definecolor{acento}{HTML}{0B4F8A}
+\definecolor{gris}{HTML}{5B6470}
+\hypersetup{colorlinks=true, linkcolor=acento, urlcolor=acento}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.5em}
+
+% ------------------------------------------------------------- Datos
+\newcommand{\Asignatura}{Mecánica de los Fluidos}
+\newcommand{\TipoDocumento}{Trabajo Práctico N.º~2 --- Hidrostática}
+\newcommand{\Alumno}{Apellido, Nombre}
+\newcommand{\Legajo}{00000}
+\newcommand{\Curso}{2.\textsuperscript{do} año --- Comisión 1}
+\newcommand{\Fecha}{\today}
+
+% ------------------------------------------------------------ Estilo
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\sffamily\color{gris}\Asignatura}
+\fancyhead[R]{\small\sffamily\color{gris}\Alumno\ (\Legajo)}
+\fancyfoot[C]{\small\sffamily Página \thepage\ de \pageref*{LastPage}}
+\renewcommand{\headrulewidth}{0.4pt}
+
+\newcounter{ejercicio}
+\newtcolorbox{enunciado}{enhanced, breakable, colback=acento!4, colframe=acento,
+  boxrule=0.6pt, arc=1.5pt, fonttitle=\sffamily\bfseries\small,
+  title={Ejercicio \theejercicio}}
+\newenvironment{ejercicio}{\refstepcounter{ejercicio}\begin{enunciado}}{\end{enunciado}}
+\newenvironment{solucion}{\par\textsf{\textbf{\color{acento}Resolución}}\par}{\par\medskip}
+\newcommand{\resultado}[1]{\begin{center}\fcolorbox{acento}{acento!6}{$\displaystyle #1$}\end{center}}
+
+% ===================================================================
+\begin{document}
+
+% ------------------------------------------------------- Encabezado
+\begin{tcolorbox}[enhanced, colback=white, colframe=acento, boxrule=0.8pt, arc=1.5pt]
+  \sffamily
+  {\small\color{gris}Universidad Tecnológica Nacional --- Facultad Regional Haedo\par}
+  {\Large\bfseries\TipoDocumento\par}\medskip
+  \small
+  \begin{tabularx}{\linewidth}{@{}l X l l@{}}
+    \textbf{Asignatura:} & \Asignatura & \textbf{Fecha:}  & \Fecha  \\
+    \textbf{Alumno/a:}   & \Alumno     & \textbf{Legajo:} & \Legajo \\
+    \textbf{Curso:}      & \Curso      &                  &         \\
+  \end{tabularx}
+\end{tcolorbox}
+
+% -------------------------------------------------------- Ejercicio 1
+\begin{ejercicio}\label{ej:manometro}
+Un tanque cerrado contiene agua ($\rho = \qty{1000}{\kilogram\per\cubic\meter}$).
+Un manómetro en el fondo, a \qty{3.5}{\meter} por debajo de la superficie libre,
+indica \qty{58}{\kilo\pascal} (manométrica). Determinar la presión manométrica
+del aire sobre la superficie libre. Considerar $g = \qty{9.81}{\meter\per\second\squared}$.
+\end{ejercicio}
+
+\begin{solucion}
+Aplicando la ecuación fundamental de la hidrostática entre la superficie libre (1)
+y el fondo (2):
+\begin{equation}
+  p_2 = p_1 + \rho\,g\,h
+  \quad\Longrightarrow\quad
+  p_1 = p_2 - \rho\,g\,h.
+\end{equation}
+Reemplazando valores:
+\begin{equation}
+  p_1 = \qty{58000}{\pascal} - (\num{1000})(\num{9.81})(\num{3.5})\,\unit{\pascal}
+      = \qty{58000}{\pascal} - \qty{34335}{\pascal}.
+\end{equation}
+\resultado{p_1 = \qty{23.7}{\kilo\pascal}\ \text{(manométrica)}}
+\end{solucion}
+
+% -------------------------------------------------------- Ejercicio 2
+\begin{ejercicio}\label{ej:grafico}
+Graficar la presión manométrica en función de la profundidad, de
+\qtyrange{0}{3.5}{\meter}, para el tanque del \hyperref[ej:manometro]{ejercicio~\ref*{ej:manometro}}.
+\end{ejercicio}
+
+\begin{solucion}
+La presión crece linealmente con la profundidad: $p(z) = p_1 + \rho\,g\,z$.
+\begin{figure}[H]
+  \centering
+  \begin{tikzpicture}
+    \begin{axis}[width=0.7\textwidth, height=5.5cm, grid=major,
+        xlabel={Profundidad $z$ [\unit{\meter}]}, ylabel={$p$ [\unit{\kilo\pascal}]},
+        xmin=0, xmax=3.5, ymin=0, ymax=65]
+      \addplot[acento, very thick, domain=0:3.5] {23.665 + 9.81*x};
+    \end{axis}
+  \end{tikzpicture}
+  \caption{Presión manométrica en función de la profundidad.}
+\end{figure}
+\end{solucion}
+
+\end{document}

@@ -1,0 +1,31 @@
+\documentclass[11pt, a4paper]{article}
+
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[T1]{fontenc}
+  \usepackage{lmodern}
+\else
+  \usepackage{fontspec}
+\fi
+\usepackage[spanish, es-tabla, es-noshorthands]{babel}
+\usepackage[a4paper, margin=2.5cm]{geometry}
+\usepackage{amsmath, amssymb}
+\usepackage{siunitx}
+\sisetup{output-decimal-marker={,}, per-mode=symbol}
+\usepackage{graphicx, booktabs}
+\usepackage{hyperref}
+
+\title{Título del documento}
+\author{Apellido, Nombre}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\section{Introducción}
+Escribí acá. Las ecuaciones van entre \verb|\begin{equation}| y \verb|\end{equation}|:
+\begin{equation}
+  F = m\,a, \qquad v = \qty{12.5}{\meter\per\second}.
+\end{equation}
+
+\end{document}

@@ -1,0 +1,50 @@
+% =====================================================================
+%  3. DESARROLLO — datos, hipótesis y cálculos paso a paso.
+% =====================================================================
+\section{Desarrollo y cálculos}\label{sec:desarrollo}
+
+\begin{recuadro}[Datos del problema]
+\begin{tabularx}{\linewidth}{@{}X l@{}}
+  Densidad del aire (ISA, nivel del mar) & $\rho = \qty{1.225}{\kilogram\per\cubic\meter}$ \\
+  Viscosidad dinámica del aire           & $\mu = \qty{1.789e-5}{\pascal\second}$ \\
+  Velocidad de la corriente libre        & $V_\infty = \qty{50}{\meter\per\second}$ \\
+  Cuerda del perfil                      & $c = \qty{0.30}{\meter}$ \\
+\end{tabularx}
+\end{recuadro}
+
+\subsection{Presión dinámica y número de Reynolds}
+Con la \cref{eq:coeficientes} y la \cref{eq:reynolds}:
+\begin{align}
+  q_\infty &= \tfrac{1}{2}\,(\qty{1.225}{\kilogram\per\cubic\meter})\,(\qty{50}{\meter\per\second})^{2}
+            = \qty{1531.25}{\pascal}, \\
+  \Rey     &= \frac{(\num{1.225})(\num{50})(\num{0.30})}{\num{1.789e-5}}
+            = \resultado{\num{1.027e6}}.
+\end{align}
+
+\subsection{Coeficiente de sustentación y sustentación por unidad de envergadura}
+Para el perfil simétrico, la \cref{eq:cl} con $\alpha$ en radianes da
+$C_l = 2\pi\alpha$, y la sustentación por unidad de envergadura resulta
+$L' = q_\infty\,c\,C_l$. Los valores obtenidos con el script del
+\cref{anx:codigo} se resumen en la \cref{tab:resultados}.
+
+\begin{table}[H]
+  \centering
+  \caption{Coeficiente de sustentación y sustentación por unidad de envergadura según la teoría de perfil delgado.}
+  \label{tab:resultados}
+  \begin{tabular}{
+      S[table-format=2.0]
+      S[table-format=1.4]
+      S[table-format=1.3]
+      S[table-format=3.1]}
+    \toprule
+    {$\alpha$ [\unit{\degree}]} & {$\alpha$ [\unit{\radian}]} & {$C_l$ [---]} & {$L'$ [\unit{\newton\per\meter}]} \\
+    \midrule
+     0 & 0.0000 & 0.000 &   0.0 \\
+     2 & 0.0349 & 0.219 & 100.8 \\
+     4 & 0.0698 & 0.439 & 201.5 \\
+     6 & 0.1047 & 0.658 & 302.3 \\
+     8 & 0.1396 & 0.877 & 403.0 \\
+    10 & 0.1745 & 1.097 & 503.8 \\
+    \bottomrule
+  \end{tabular}
+\end{table}

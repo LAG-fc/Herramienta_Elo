@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "templates": [
+    {
+      "id": "utn-frh-informe",
+      "name": "Informe técnico — UTN FRH",
+      "description": "Informe completo multiarchivo: carátula institucional, resumen, índices, nomenclatura, secciones, figuras, tablas con siunitx, gráficos pgfplots, código y bibliografía biblatex (IEEE).",
+      "main": "main.tex",
+      "compiler": "pdflatex",
+      "files": [
+        "main.tex",
+        "config/datos.tex",
+        "config/preambulo.tex",
+        "secciones/00-resumen.tex",
+        "secciones/nomenclatura.tex",
+        "secciones/01-introduccion.tex",
+        "secciones/02-marco-teorico.tex",
+        "secciones/03-desarrollo.tex",
+        "secciones/04-resultados.tex",
+        "secciones/05-conclusiones.tex",
+        "secciones/anexos.tex",
+        "referencias.bib",
+        "codigo/calculo_sustentacion.py",
+        "figuras/perfil-naca0012.png"
+      ]
+    },
+    {
+      "id": "utn-frh-tp",
+      "name": "Trabajo práctico — ejercicios",
+      "description": "Un solo archivo: encabezado con datos del alumno, enunciados en recuadro, resolución paso a paso y resultado destacado.",
+      "main": "main.tex",
+      "compiler": "pdflatex",
+      "files": ["main.tex"]
+    },
+    {
+      "id": "documento-en-blanco",
+      "name": "Documento en blanco",
+      "description": "Artículo mínimo en castellano con matemática y unidades listo para escribir.",
+      "main": "main.tex",
+      "compiler": "pdflatex",
+      "files": ["main.tex"]
+    }
+  ]
+}

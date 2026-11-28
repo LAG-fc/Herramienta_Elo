@@ -1,0 +1,29 @@
+% =====================================================================
+%  1. INTRODUCCIÓN — contexto, objetivos y alcance.
+% =====================================================================
+\section{Introducción}\label{sec:introduccion}
+
+El perfil NACA~0012 es uno de los perfiles simétricos más estudiados de la
+serie de cuatro dígitos y se utiliza con frecuencia en superficies de cola,
+palas de rotor y como caso de validación de métodos numéricos
+\cite{abbott1959, anderson2017}. Su geometría queda definida por un espesor
+máximo del \qty{12}{\percent} de la cuerda, ubicado aproximadamente al
+\qty{30}{\percent} desde el borde de ataque (\cref{fig:perfil}).
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.92\textwidth]{perfil-naca0012.png}
+  \caption{Geometría del perfil NACA~0012 obtenida con la ecuación de espesor de la serie de cuatro dígitos.}
+  \label{fig:perfil}
+\end{figure}
+
+\subsection{Objetivos}
+\begin{enumerate}[label=\textbf{O\arabic*.}]
+  \item Calcular el coeficiente de sustentación $C_l(\alpha)$ con la teoría de perfil delgado.
+  \item Estimar la sustentación por unidad de envergadura para las condiciones de ensayo.
+  \item Comparar los resultados con datos de referencia e identificar el rango de validez de la teoría.
+\end{enumerate}
+
+\subsection{Alcance}
+El análisis se limita a flujo bidimensional, incompresible ($\Mach < 0{,}3$) y
+estacionario. No se consideran efectos de transición ni de rugosidad superficial.
