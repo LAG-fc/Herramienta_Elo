@@ -1,7 +1,8 @@
 # AeroTeX — Editor LaTeX para informes técnicos
 
 Editor de LaTeX en el navegador, al estilo de Overleaf: **código a la izquierda, PDF a la derecha**.
-No tiene límites de cuenta, de palabras ni de tiempo de compilación. Incluye plantillas para informes de la
+No tiene límites de cuenta, de palabras ni de tiempo de compilación. Los proyectos se guardan en tu
+**Google Drive** (por ejemplo en *Mi unidad › UTN*) como archivos `.zip`. Incluye plantillas para informes de la
 **UTN — Facultad Regional Haedo** (Ingeniería Aeronáutica).
 
 ![Captura de AeroTeX](docs/captura.jpg)
@@ -23,11 +24,21 @@ La herramienta es una página estática: GitHub la publica gratis con **GitHub P
 
 ---
 
-## 2. Uso diario
+## 2. Conectar Google Drive (una sola vez)
+
+AeroTeX no guarda proyectos en el navegador: los guarda en tu Google Drive. Para eso hay que crear, gratis y una
+sola vez, los datos de acceso de la página en Google Cloud (unos 10 minutos) y cargarlos en
+**⚙ Ajustes → Google Drive**. La guía paso a paso está en **[docs/GOOGLE-DRIVE.md](docs/GOOGLE-DRIVE.md)**.
+
+---
+
+## 3. Uso diario
 
 | Acción | Cómo |
 |---|---|
-| Compilar | Botón **Compilar** o <kbd>Ctrl</kbd>+<kbd>S</kbd> |
+| Abrir un proyecto de Drive | Botón **Abrir** (lista los proyectos de tu carpeta; **Buscar en Drive…** abre otro .zip o un .tex) |
+| Guardar en Drive | Botón **Guardar** o <kbd>Ctrl</kbd>+<kbd>S</kbd> (que además compila). La primera vez crea `Nombre.zip`; después lo reescribe |
+| Compilar | Botón **Compilar** o <kbd>Ctrl</kbd>+<kbd>Enter</kbd> |
 | Recompilar solo al dejar de escribir | Interruptor **AUTO** |
 | Ver errores | Panel **PROBLEMAS** (abajo): clic en un error → salta a la línea, con explicación en castellano |
 | Ir del PDF al código | **Doble clic** sobre el texto del PDF |
@@ -49,16 +60,31 @@ La herramienta es una página estática: GitHub la publica gratis con **GitHub P
 
 ---
 
-## 3. Dónde se guardan tus proyectos (importante)
+## 4. Dónde se guardan tus proyectos
 
-* Los proyectos se guardan **en el navegador** de tu computadora (no en GitHub ni en un servidor).
-* Si borrás los datos de navegación o cambiás de computadora, no los vas a ver.
-* **Respaldo:** menú del proyecto (arriba a la izquierda) → **Exportar proyecto (.zip)**. Ese .zip se puede
-  volver a **Importar**, subir a Overleaf o compilar con TeX Live en tu PC.
+* Cada proyecto es **un archivo `.zip` en tu Google Drive**, en la carpeta que elegiste la primera vez
+  (por ejemplo *Mi unidad › UTN*). AeroTeX **no guarda proyectos en el navegador**: el proyecto abierto vive
+  solo en la pestaña hasta que lo guardás.
+* El punto ámbar en **Guardar** (y «cambios sin guardar» abajo) indica que hay cambios que todavía no están
+  en Drive. Si intentás cerrar la pestaña o abrir otro proyecto con cambios sin guardar, AeroTeX te avisa.
+* El `.zip` trae todos los archivos y carpetas del proyecto y un índice `aerotex.json` (archivo principal,
+  motor, comando para compilar y una huella SHA-256 de cada archivo). Se descomprime con el explorador de
+  Windows, se sube tal cual a Overleaf o se compila con TeX Live en una PC. Antes de subirlo, AeroTeX lo
+  vuelve a abrir y verifica cada archivo.
+* **Versiones anteriores:** Drive conserva el historial del `.zip` (clic derecho → *Información del archivo →
+  Administrar versiones*).
+* **Dos computadoras a la vez:** si el `.zip` cambió en Drive después de que lo abriste, AeroTeX no lo pisa:
+  pregunta si **sobrescribir** o **guardar como copia**.
+* Permiso mínimo: AeroTeX solo puede ver los archivos que él creó o que elegiste en el selector de Google;
+  no tiene acceso al resto de tu Drive.
+* Opcional: **⚙ Ajustes → Guardado automático** guarda solo en Drive cada 2, 5 o 10 minutos si hay cambios.
+* También podés **Descargar .zip a la PC** desde el menú del proyecto.
+* Si usaste la versión anterior (que guardaba en el navegador), la pantalla de inicio muestra esos proyectos para
+  abrirlos y guardarlos en Drive.
 
 ---
 
-## 4. Cómo compila
+## 5. Cómo compila
 
 Al compilar, los archivos del proyecto se envían a un servidor público y gratuito con **TeX Live 2026 completo**:
 
@@ -77,13 +103,17 @@ Notas:
 
 ---
 
-## 5. Estructura del repositorio
+## 6. Estructura del repositorio
 
 ```
 index.html               ← la aplicación
 assets/css/app.css       ← estilos (tema oscuro/claro)
 assets/js/               ← código: app.js (principal), editor.js, pdfview.js, compiler.js,
-                           logparser.js (errores), latex-tools.js (esquema, conteo), db.js (guardado)
+                           logparser.js (errores), latex-tools.js (esquema, conteo),
+                           drive.js (Google Drive), project-zip.js (formato del .zip),
+                           drive-config.js (datos públicos de Google Cloud, opcional),
+                           legacy.js (recupera proyectos de la versión anterior)
+docs/GOOGLE-DRIVE.md     ← guía para conectar Google Drive
 templates/               ← plantillas (también se pueden usar fuera de AeroTeX)
   templates.json         ← catálogo de plantillas
 vendor/                  ← librerías incluidas: Ace (editor), PDF.js (visor), JSZip, fuentes

@@ -154,7 +154,7 @@ function envSnippet(env) {
 
 // ------------------------------------------------------------------ Clase principal
 export class Editor {
-  constructor(container, { getFiles, onChange, onCursor, onSave, onPasteImage }) {
+  constructor(container, { getFiles, onChange, onCursor, onSave, onCompile, onPasteImage }) {
     this.getFiles = getFiles; // () => Map<path, file>
     this.onChange = onChange;
     this.onCursor = onCursor;
@@ -197,8 +197,8 @@ export class Editor {
     // ofrecen mientras se escribe para que Enter nunca inserte uno por accidente.
     langTools.setCompleters([this.#latexCompleter()]);
 
-    ed.commands.addCommand({ name: 'compileSave', bindKey: { win: 'Ctrl-S', mac: 'Command-S' }, exec: () => onSave && onSave() });
-    ed.commands.addCommand({ name: 'compileEnter', bindKey: { win: 'Ctrl-Enter', mac: 'Command-Enter' }, exec: () => onSave && onSave() });
+    ed.commands.addCommand({ name: 'saveCompile', bindKey: { win: 'Ctrl-S', mac: 'Command-S' }, exec: () => onSave && onSave() });
+    ed.commands.addCommand({ name: 'compileEnter', bindKey: { win: 'Ctrl-Enter', mac: 'Command-Enter' }, exec: () => onCompile && onCompile() });
     ed.commands.addCommand({ name: 'bold', bindKey: { win: 'Ctrl-B', mac: 'Command-B' }, exec: () => this.wrap('\\textbf{', '}') });
     ed.commands.addCommand({ name: 'italic', bindKey: { win: 'Ctrl-I', mac: 'Command-I' }, exec: () => this.wrap('\\emph{', '}') });
 

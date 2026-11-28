@@ -1,17 +1,21 @@
 // =========================================================================
 //  AeroTeX — aplicación principal
 //  Editor LaTeX en el navegador con vista previa del PDF.
-//  Todo el proyecto se guarda localmente (IndexedDB); la compilación se
-//  hace en un servicio TeX Live en la nube (ver compiler.js).
+//  El proyecto abierto vive solo en la memoria de esta pestaña y se guarda
+//  en Google Drive como un .zip (drive.js + project-zip.js). La compilación
+//  se hace en un servicio TeX Live en la nube (compiler.js).
 // =========================================================================
 import { h, icon, toast, openMenu, closeMenu, modal, promptText, confirmDialog, makeDraggable, downloadBlob, formatBytes, debounce, escapeHtml } from './ui.js';
-import { store, newId } from './db.js';
 import { Editor } from './editor.js';
 import { PdfViewer } from './pdfview.js';
 import { compileYtoTech, compileTeXLiveNet, SERVERS, ENGINES } from './compiler.js';
 import { parseLatexLog, parseToolOutput } from './logparser.js';
 import { buildOutline, wordCount, ext, basename, dirname, isTextPath, IMAGE_EXTENSIONS, stripComments } from './latex-tools.js';
 import { loadCatalog, loadTemplateFiles, templateThumb } from './templates.js';
+import { buildProjectZip, readProjectZip, normalizePath, guessCompiler, mimeFor, MANIFEST } from './project-zip.js';
+import * as drive from './drive.js';
+import { DRIVE_CONFIG } from './drive-config.js';
+import { legacyProjects, legacyLoad, legacyDeleteAll } from './legacy.js';
 
 const $ = (sel) => document.querySelector(sel);
 
@@ -20,7 +24,11 @@ const DEFAULTS = {
   theme: 'dark', fontSize: 14, wrap: true, keyboard: 'default',
   autoCompile: false, autoDelay: 2500, server: 'ytotech', haltOnError: true,
   pdfInvert: false, view: 'split', splitPct: 50, sidebarW: 250, sidebar: true,
-  logHeight: 200, outlinePct: 40, lastProject: null, seenTlnetNote: false,
+  logHeight: 200, outlinePct: 40, seenTlnetNote: false,
+  // Google Drive: datos de Google Cloud (si no están en drive-config.js), cuenta sugerida,
+  // carpeta elegida {id, name, account}, último archivo abierto {id, name, account}
+  drive: { clientId: '', apiKey: '', appId: '', account: '' },
+  driveFolder: null, lastDriveFile: null, driveAutosave: 0,
 };
 const settings = loadSettings();
 function loadSettings() {
@@ -39,7 +47,14 @@ const state = {
   active: null,
   selectedDir: '',
   expanded: new Set(),
-  dirty: new Set(),
+  dirty: new Set(),       // archivos con cambios sin guardar en Drive
+  fileRev: new Map(),     // path → número de cambio de su última modificación
+  rev: 0,                 // contador de cambios del proyecto
+  savedRev: 0,            // valor de rev en el último guardado en Drive
+  saving: null,           // promesa del guardado en curso
+  saveAgain: false,
+  saveError: '',
+  lastChange: 0,
   compiling: false,
   pendingCompile: false,
   abort: null,
@@ -57,12 +72,12 @@ let editor, viewer;
 
 async function main() {
   applyTheme();
-  const persistent = await store.init();
   editor = new Editor($('#editor'), {
     getFiles: () => state.files,
     onChange: onEditorChange,
     onCursor: (ln, col) => { $('#st-cursor').textContent = `Ln ${ln}, Col ${col}`; highlightOutline(ln); },
-    onSave: () => { saveNow(); compile(); },
+    onSave: saveAndCompile,
+    onCompile: () => compile(),
     onPasteImage: pasteImage,
   });
   editor.setTheme(settings.theme === 'dark');
@@ -86,18 +101,17 @@ async function main() {
   initPdfToolbar();
   initShortcuts();
   updateEngineLabels();
-
-  if (!persistent) toast('Este navegador no permite guardar datos (¿modo incógnito?). Los proyectos se perderán al cerrar la pestaña: exportalos en .zip.', { type: 'warn', timeout: 12000 });
-
-  const projects = await store.listProjects();
-  const last = projects.find(p => p.id === settings.lastProject) || projects[0];
-  if (last) await openProject(last.id);
-  else await showTemplateGallery({ firstRun: true });
+  applyDriveConfig();
+  updateSaveUi();
+  showEditorEmpty();
+  renderTree();
 
   window.addEventListener('beforeunload', (e) => {
-    if (state.dirty.size) { saveNow(); e.preventDefault(); e.returnValue = ''; }
+    if (isDirty()) { e.preventDefault(); e.returnValue = ''; }
   });
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveNow(); });
+  setInterval(autoSaveTick, 20000);
+
+  await showStartDialog();
 }
 
 // ================================================================== Tema y diseño
@@ -169,7 +183,9 @@ function initTopbar() {
   $('#btn-sidebar').addEventListener('click', toggleSidebar);
   $('#project-switch').addEventListener('click', (e) => projectMenu(e.currentTarget));
   for (const b of document.querySelectorAll('#view-modes button')) b.addEventListener('click', () => setView(b.dataset.view));
-  $('#btn-compile').addEventListener('click', () => state.compiling ? cancelCompile() : (saveNow(), compile()));
+  $('#btn-compile').addEventListener('click', () => state.compiling ? cancelCompile() : compile());
+  $('#btn-open').addEventListener('click', () => openFromDrive());
+  $('#btn-save').addEventListener('click', () => saveToDrive());
   $('#btn-engine').addEventListener('click', (e) => engineMenu(e.currentTarget));
   const auto = $('#chk-auto');
   auto.checked = settings.autoCompile;
@@ -211,7 +227,7 @@ function engineMenu(anchor) {
     { header: 'MOTOR TeX' },
     ...Object.values(ENGINES).map(e => ({
       label: e.name, sub: e.description, checked: e.id === cur,
-      onClick: () => { if (!state.project) return; state.project.compiler = e.id; persistProject(); updateEngineLabels(); }
+      onClick: () => { if (!state.project || state.project.compiler === e.id) return; state.project.compiler = e.id; markDirty(); updateEngineLabels(); }
     })),
     'sep',
     { header: 'SERVIDOR DE COMPILACIÓN' },
@@ -225,24 +241,64 @@ function engineMenu(anchor) {
 }
 
 // ================================================================== Proyectos
-async function openProject(id) {
-  await saveNow();
-  const p = await store.getProject(id);
-  if (!p) return;
-  const recs = await store.listFiles(id);
+//  Hay un solo proyecto abierto a la vez y vive en la memoria de esta
+//  pestaña: AeroTeX no guarda proyectos en el navegador. Se guardan en
+//  Google Drive como «Nombre.zip» (la primera vez se crea; después se
+//  reescribe el mismo archivo).
+const newId = () => 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const isDirty = () => !!state.project && state.rev !== state.savedRev;
+const fmtDate = (t) => new Date(t).toLocaleString('es-AR', { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+const hhmm = (t) => new Date(t).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hour12: false });
+const whenShort = (t) => new Date(t).toDateString() === new Date().toDateString() ? hhmm(t) : fmtDate(t);
+const safeFileName = (s) => String(s).replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '-').replace(/\s+/g, ' ').trim().replace(/^\.+/, '').slice(0, 120) || 'proyecto';
+// Para descargas locales: sin tildes (algunos navegadores ignoran nombres no ASCII)
+const asciiFileName = (s) => safeFileName(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\x20-\x7e]/g, '_');
+const slug = (s) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '').toLowerCase() || 'proyecto';
+
+/** Registra un cambio del proyecto (path: archivo modificado, si corresponde). */
+function markDirty(path) {
+  if (!state.project) return;
+  state.rev++;
+  state.lastChange = Date.now();
+  state.saveError = '';
+  if (path) { state.dirty.add(path); state.fileRev.set(path, state.rev); }
+  updateSaveUi();
+}
+
+/** Copia al proyecto el texto de las pestañas del editor. */
+function syncEditors() {
+  for (const [p, s] of editor.sessions) { const f = state.files.get(p); if (f && f.kind === 'text') f.content = s.getValue(); }
+}
+
+/**
+ * Carga un proyecto en el editor (reemplaza al abierto).
+ * data: { name, files:[{path, kind, content}], main, compiler, created, ui, drive }
+ * dirty: true si todavía no está guardado en ningún lado.
+ */
+function loadProject(data, { dirty = false } = {}) {
+  const files = data.files || [];
+  const main = data.main || 'main.tex';
+  const p = {
+    id: newId(), name: data.name || 'Proyecto', main, compiler: data.compiler || 'pdflatex',
+    created: data.created || Date.now(), drive: data.drive || null,
+    openTabs: data.ui?.openTabs || [main], activePath: data.ui?.activePath || null, expanded: data.ui?.expanded || null,
+  };
   state.project = p;
   state.files = new Map();
-  for (const r of recs) state.files.set(r.path, { path: r.path, kind: r.kind, content: r.content, size: r.kind === 'binary' ? r.content.size : (r.content || '').length });
+  for (const r of files) state.files.set(r.path, { path: r.path, kind: r.kind, content: r.content, size: r.kind === 'binary' ? r.content.size : (r.content || '').length });
   state.dirty.clear();
+  state.fileRev.clear();
+  state.rev = dirty ? 1 : 0;
+  state.savedRev = 0;
+  state.saveError = '';
   state.problems = [];
-  state.expanded = new Set(p.expanded || dirsOf(recs.map(r => r.path)).filter(d => d.split('/').length <= 1));
+  state.expanded = new Set(p.expanded || dirsOf(files.map(r => r.path)).filter(d => d.split('/').length <= 1));
   for (const s of [...editor.sessions.keys()]) editor.closeSession(s);
   state.tabs = (p.openTabs || []).filter(t => state.files.has(t));
   state.active = null;
-  settings.lastProject = id; saveSettings();
   $('#project-name').textContent = p.name;
-  document.title = `${p.name} · AeroTeX`;
   updateEngineLabels();
+  updateSaveUi();
   renderProblems([], '');
   viewer.clear();
   setPdfAvailable(null);
@@ -252,7 +308,7 @@ async function openProject(id) {
   setStatus('ready');
   showPdfMode();
   const toOpen = (p.activePath && state.files.has(p.activePath)) ? p.activePath : (state.files.has(p.main) ? p.main : [...state.files.keys()].find(k => ext(k) === 'tex'));
-  if (toOpen) openFile(toOpen); else renderTabs();
+  if (toOpen) openFile(toOpen); else { renderTabs(); showEditorEmpty(); }
   renderTree();
   refreshOutline();
   refreshWordCount();
@@ -260,22 +316,12 @@ async function openProject(id) {
   if (state.files.has(p.main)) compile();
 }
 
-async function persistProject() {
+/** Estado de la interfaz (pestañas, carpetas abiertas): viaja dentro del .zip. */
+function persistProject() {
   if (!state.project) return;
-  state.project.updated = Date.now();
   state.project.openTabs = state.tabs;
   state.project.activePath = state.active;
   state.project.expanded = [...state.expanded];
-  await store.putProject(state.project);
-}
-
-async function createProject(name, files, { main = 'main.tex', compiler = 'pdflatex' } = {}) {
-  const id = newId();
-  const now = Date.now();
-  const project = { id, name, main, compiler, created: now, updated: now, openTabs: [main], activePath: main };
-  await store.putProject(project);
-  await store.putFiles(files.map(f => ({ projectId: id, path: f.path, kind: f.kind, content: f.content })));
-  return id;
 }
 
 function dirsOf(paths) {
@@ -287,24 +333,108 @@ function dirsOf(paths) {
   return [...set];
 }
 
-async function projectMenu(anchor) {
-  const projects = await store.listProjects();
-  const fmt = (t) => new Date(t).toLocaleString('es-AR', { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' });
-  openMenu(anchor, [
-    { header: 'MIS PROYECTOS' },
-    ...projects.map(p => ({ label: p.name, sub: 'modificado ' + fmt(p.updated), checked: p.id === state.project?.id, onClick: () => p.id !== state.project?.id && openProject(p.id) })),
-    'sep',
-    { label: 'Nuevo proyecto desde plantilla…', icon: 'plus', onClick: () => showTemplateGallery() },
-    { label: 'Importar proyecto (.zip)…', icon: 'upload', onClick: () => $('#zip-input').click() },
-    'sep',
-    { label: 'Exportar proyecto (.zip)', icon: 'zip', onClick: exportZip, disabled: !state.project },
-    { label: 'Renombrar proyecto…', icon: 'edit', onClick: renameProject, disabled: !state.project },
-    { label: 'Duplicar proyecto', icon: 'copy', onClick: duplicateProject, disabled: !state.project },
-    { label: 'Eliminar proyecto…', icon: 'trash', danger: true, onClick: deleteProject, disabled: !state.project },
-  ]);
+/** Antes de reemplazar el proyecto abierto. Devuelve true para continuar. */
+async function confirmLeave() {
+  if (!isDirty()) return true;
+  const where = state.project.drive ? `«${state.project.drive.name}» de Google Drive` : 'Google Drive';
+  const choice = await modal({
+    title: 'Cambios sin guardar', tag: 'GOOGLE DRIVE',
+    body: h('p', { class: 'help-p', style: { margin: 0, color: 'var(--fg)' } }, `«${state.project.name}» tiene cambios que todavía no se guardaron en ${where}. Si seguís sin guardar, esos cambios se pierden.`),
+    actions: [{ label: 'Cancelar', value: null }, { label: 'Descartar cambios', danger: true, value: 'discard' }, { label: 'Guardar en Drive', primary: true, value: 'save' }],
+  });
+  if (choice === 'discard') return true;
+  if (choice === 'save') return saveToDrive();
+  return false;
 }
 
-async function showTemplateGallery({ firstRun = false } = {}) {
+function projectMenu(anchor) {
+  const p = state.project;
+  const d = p?.drive;
+  openMenu(anchor, [
+    { header: d ? `EN GOOGLE DRIVE · ${d.folderName || 'Drive'}` : 'PROYECTO' },
+    { label: 'Abrir desde Google Drive…', icon: 'folder-open', onClick: () => openFromDrive() },
+    { label: 'Guardar en Google Drive', icon: 'cloud', kbd: 'Ctrl S', onClick: () => saveToDrive(), disabled: !p },
+    { label: 'Guardar una copia en Drive…', icon: 'copy', onClick: () => saveToDrive({ asCopy: true }), disabled: !p },
+    { label: 'Ver la carpeta en Google Drive', icon: 'external', onClick: () => window.open(driveFolderUrl(d), '_blank', 'noopener'), disabled: !d },
+    'sep',
+    { label: 'Nuevo proyecto desde plantilla…', icon: 'plus', onClick: () => showTemplateGallery() },
+    { label: 'Importar .zip desde la PC…', icon: 'upload', onClick: () => $('#zip-input').click() },
+    { label: 'Descargar .zip a la PC', icon: 'zip', onClick: exportZip, disabled: !p },
+    'sep',
+    { label: 'Renombrar proyecto…', icon: 'edit', onClick: renameProject, disabled: !p },
+    { label: 'Pantalla de inicio', icon: 'list', onClick: () => showStartDialog() },
+  ]);
+}
+const driveFolderUrl = (d) => d?.folderId ? `https://drive.google.com/drive/folders/${encodeURIComponent(d.folderId)}` : 'https://drive.google.com/drive/my-drive';
+
+// ---------------------------------------------------------------- Pantalla de inicio
+async function showStartDialog() {
+  const legacy = await legacyProjects();
+  const last = settings.lastDriveFile;
+  const configured = drive.isConfigured();
+  let ctxRef = null;
+  const close = (v) => ctxRef && ctxRef.close(v);
+  const card = (iconName, title, sub, value, primary = false) =>
+    h('button', { class: 'start-card' + (primary ? ' primary' : ''), type: 'button', onclick: () => close(value) }, icon(iconName), h('b', {}, title), h('span', {}, sub));
+  const body = h('div', {},
+    h('p', { class: 'help-p' }, 'Escribí LaTeX a la izquierda y mirá el PDF a la derecha, sin límites de compilación. Los proyectos se guardan en tu ', h('b', {}, 'Google Drive'), ' como archivos .zip; AeroTeX no guarda ningún proyecto en este navegador.'),
+    h('div', { class: 'start-grid' },
+      card('folder-open', 'Abrir desde Google Drive', configured ? 'Elegí un proyecto (.zip) o un archivo .tex de tu carpeta.' : 'La primera vez se conecta AeroTeX con tu Drive.', { action: 'open' }, true),
+      card('plus', 'Nuevo proyecto', 'Desde una plantilla: informe UTN FRH, trabajo práctico o documento en blanco.', { action: 'new' }),
+      card('upload', 'Importar .zip de la PC', 'Un proyecto descargado de AeroTeX u Overleaf.', { action: 'import' }),
+    ),
+    last && configured ? h('button', { class: 'drive-row continue', type: 'button', onclick: () => close({ action: 'last' }) },
+      icon('refresh'), h('span', { class: 'n' }, 'Continuar con ', h('b', {}, last.name)), h('span', { class: 'm' }, last.account || 'Google Drive')) : null,
+    legacy.length ? h('div', { class: 'legacy' },
+      h('div', { class: 'help-section' }, 'EN ESTE NAVEGADOR (VERSIÓN ANTERIOR)'),
+      h('p', { class: 'help-p', style: { fontSize: '12px' } }, 'La versión anterior de AeroTeX guardaba los proyectos en el navegador. Abrí cada uno y guardalo en Drive; después podés borrar estas copias.'),
+      ...legacy.map(p => h('button', { class: 'drive-row', type: 'button', onclick: () => close({ action: 'legacy', id: p.id }) },
+        icon('file-tex'), h('span', { class: 'n' }, p.name), h('span', { class: 'm' }, `${p.files} archivos · ${fmtDate(p.updated || Date.now())}`))),
+      h('button', { class: 'btn ghost-danger', type: 'button', onclick: () => close({ action: 'legacy-delete' }) }, icon('trash'), 'Borrar las copias del navegador…'),
+    ) : null,
+  );
+  const r = await modal({
+    title: 'AeroTeX', tag: 'INICIO', body, wide: true, dismissable: !!state.project,
+    actions: state.project ? [{ label: 'Cerrar', value: null }] : [],
+    onOpen: (ctx) => { ctxRef = ctx; },
+  });
+  if (!r) return;
+  let ok = true;
+  if (r.action === 'open') ok = await openFromDrive();
+  else if (r.action === 'last') ok = await openLast();
+  else if (r.action === 'new') return showTemplateGallery({ fromStart: true });
+  else if (r.action === 'import') { $('#zip-input').click(); return; }
+  else if (r.action === 'legacy') ok = await openLegacy(r.id);
+  else if (r.action === 'legacy-delete') {
+    if (await confirmDialog('Borrar copias del navegador', `¿Borrar del navegador los ${legacy.length} proyecto(s) de la versión anterior? Los que ya guardaste en Google Drive no se tocan.`, { okLabel: 'Borrar', danger: true })) {
+      await legacyDeleteAll();
+      toast('Se borraron las copias del navegador.', { type: 'ok' });
+    }
+    return showStartDialog();
+  }
+  if (!ok && !state.project) return showStartDialog();
+}
+
+async function openLast() {
+  const last = settings.lastDriveFile;
+  if (!last || !(await ensureDriveSession())) return false;
+  if (!(await confirmLeave())) return false;
+  return openDriveFile({ id: last.id, name: last.name });
+}
+
+async function openLegacy(id) {
+  const r = await legacyLoad(id);
+  if (!r) { toast('No se encontró ese proyecto en el navegador.', { type: 'warn' }); return false; }
+  if (!(await confirmLeave())) return false;
+  const p = r.project;
+  loadProject({ name: p.name, files: r.files, main: p.main, compiler: p.compiler, created: p.created, ui: { openTabs: p.openTabs, activePath: p.activePath, expanded: p.expanded } }, { dirty: true });
+  toast('Proyecto recuperado del navegador. Guardalo en Google Drive con Ctrl+S o con el botón Guardar.', { type: 'info', timeout: 9000 });
+  return true;
+}
+
+// ---------------------------------------------------------------- Plantillas
+async function showTemplateGallery({ fromStart = false } = {}) {
+  if (!fromStart && !(await confirmLeave())) return;
   const catalog = await loadCatalog();
   let selected = catalog.templates[0];
   const nameInput = h('input', { type: 'text', value: suggestName(selected), spellcheck: 'false' });
@@ -324,133 +454,585 @@ async function showTemplateGallery({ firstRun = false } = {}) {
     grid.append(card);
     return card;
   });
-  const intro = firstRun
-    ? h('p', { class: 'help-p' }, 'Bienvenido/a a ', h('b', {}, 'AeroTeX'), ': escribí LaTeX a la izquierda y mirá el PDF a la derecha, sin límites de compilación. Los proyectos se guardan en este navegador. Elegí una plantilla para empezar:')
-    : h('p', { class: 'help-p' }, 'Elegí una plantilla. Podés modificar todo después.');
+  const intro = h('p', { class: 'help-p' }, 'Elegí una plantilla. Podés modificar todo después; al guardar (Ctrl+S) se crea el .zip en tu Google Drive.');
   const body = h('div', {}, intro, grid, h('div', { class: 'field', style: { marginTop: '16px' } }, h('label', {}, 'Nombre del proyecto'), nameInput));
   let box;
   const result = await modal({
-    title: 'Nuevo proyecto', tag: 'PLANTILLAS', body, wide: true, dismissable: !firstRun,
+    title: 'Nuevo proyecto', tag: 'PLANTILLAS', body, wide: true,
     onOpen: (ctx) => { box = ctx.box; },
     actions: [
-      ...(firstRun ? [] : [{ label: 'Cancelar', value: null }]),
+      { label: fromStart && !state.project ? 'Volver' : 'Cancelar', value: null },
       { label: 'Crear proyecto', primary: true, getValue: () => ({ tpl: selected, name: nameInput.value.trim() || selected.name }) },
     ],
   });
-  if (!result) return;
+  if (!result) { if (fromStart && !state.project) showStartDialog(); return; }
   try {
     const files = await loadTemplateFiles(result.tpl);
-    const id = await createProject(result.name, files, { main: result.tpl.main, compiler: result.tpl.compiler });
-    await openProject(id);
-    if (firstRun) setTimeout(() => toast('Consejo: Ctrl+S compila. Con el interruptor AUTO se recompila solo al dejar de escribir.', { type: 'info', timeout: 8000 }), 1200);
+    if (fromStart && !(await confirmLeave())) return;
+    loadProject({ name: result.name, files, main: result.tpl.main, compiler: result.tpl.compiler });
+    setTimeout(() => toast('Consejo: Ctrl+S guarda en Google Drive y compila; Ctrl+Enter solo compila. Con AUTO se recompila al dejar de escribir.', { type: 'info', timeout: 9000 }), 1200);
   } catch (err) {
     console.error(err);
     toast('No se pudo cargar la plantilla: ' + err.message, { type: 'error', timeout: 8000 });
-    if (firstRun) showTemplateGallery({ firstRun });
+    if (!state.project) showStartDialog();
   }
 }
 
 function suggestName(tpl) {
   const base = { 'utn-frh-informe': 'Informe técnico', 'utn-frh-tp': 'Trabajo práctico', 'documento-en-blanco': 'Documento' }[tpl.id] || tpl.name;
-  return `${base} ${new Date().toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' })}`;
+  return `${base} ${new Date().toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' }).replace('/', '-')}`;
 }
 
 async function renameProject() {
-  const name = await promptText('Renombrar proyecto', 'Nombre', state.project.name);
-  if (!name) return;
+  const name = await promptText('Renombrar proyecto', 'Nombre', state.project.name, {
+    help: state.project.drive ? 'Al guardar, también se renombra el .zip en Google Drive.' : '',
+  });
+  if (!name || name === state.project.name) return;
   state.project.name = name;
   $('#project-name').textContent = name;
-  document.title = `${name} · AeroTeX`;
-  await persistProject();
+  markDirty();
 }
 
-async function duplicateProject() {
-  await saveNow();
-  const files = [...state.files.values()].map(f => ({ path: f.path, kind: f.kind, content: f.content }));
-  const id = await createProject(state.project.name + ' (copia)', files, { main: state.project.main, compiler: state.project.compiler });
-  await openProject(id);
-  toast('Proyecto duplicado.', { type: 'ok' });
-}
-
-async function deleteProject() {
-  const ok = await confirmDialog('Eliminar proyecto', `¿Eliminar «${state.project.name}» y todos sus archivos? Esta acción no se puede deshacer. Si querés conservar una copia, exportalo antes en .zip.`, { okLabel: 'Eliminar', danger: true });
-  if (!ok) return;
-  await store.deleteProject(state.project.id);
-  state.project = null;
-  const projects = await store.listProjects();
-  if (projects.length) await openProject(projects[0].id);
-  else { state.files = new Map(); renderTree(); await showTemplateGallery({ firstRun: true }); }
-}
-
-// ---------------------------------------------------------------- ZIP
+// ---------------------------------------------------------------- ZIP en la PC
 async function exportZip() {
-  await saveNow();
-  /* global JSZip */
-  const zip = new JSZip();
-  for (const f of state.files.values()) {
-    if (f.kind === 'folder') zip.folder(f.path.replace(/\/$/, ''));
-    else zip.file(f.path, f.content);
+  if (!state.project) return;
+  syncEditors();
+  persistProject();
+  try {
+    const { blob } = await buildProjectZip(state.project, state.files);
+    downloadBlob(blob, asciiFileName(state.project.name) + '.zip');
+  } catch (err) {
+    console.error(err);
+    toast('No se pudo armar el .zip: ' + err.message, { type: 'error', timeout: 10000 });
   }
-  const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 6 } });
-  downloadBlob(blob, slug(state.project.name) + '.zip');
 }
 
 async function importZip(file) {
   try {
-    const zip = await JSZip.loadAsync(file);
-    let entries = Object.values(zip.files).filter(e => !e.dir && !/(^|\/)(__MACOSX|\.DS_Store|Thumbs\.db)/.test(e.name));
-    if (!entries.length) return toast('El .zip está vacío.', { type: 'warn' });
-    // Si todo está dentro de una única carpeta raíz, se quita ese nivel
-    const firstSeg = entries[0].name.split('/')[0];
-    if (entries.every(e => e.name.startsWith(firstSeg + '/'))) entries = entries.map(e => Object.assign(Object.create(e), { _name: e.name.slice(firstSeg.length + 1) }));
-    const files = [];
-    for (const e of entries) {
-      const path = normalizePath(e._name || e.name);
-      if (!path) continue;
-      if (isTextPath(path)) files.push({ path, kind: 'text', content: await e.async('string') });
-      else files.push({ path, kind: 'binary', content: new Blob([await e.async('uint8array')], { type: mimeFor(path) }) });
-    }
-    const main = files.find(f => f.path === 'main.tex')?.path
-      || files.find(f => ext(f.path) === 'tex' && /\\documentclass/.test(f.content) && !f.path.includes('/'))?.path
-      || files.find(f => ext(f.path) === 'tex' && /\\documentclass/.test(f.content))?.path
-      || files.find(f => ext(f.path) === 'tex')?.path || 'main.tex';
-    const id = await createProject(file.name.replace(/\.zip$/i, ''), files, { main, compiler: guessCompiler(files.find(f => f.path === main)?.content || '') });
-    await openProject(id);
-    toast(`Proyecto importado: ${files.length} archivos. Archivo principal: ${main}`, { type: 'ok' });
+    const base = file.name.replace(/\.zip$/i, '');
+    const proj = await readProjectZip(file, base);
+    if (!(await confirmLeave())) return;
+    loadProject({ ...proj, name: base });
+    const n = proj.files.filter(f => f.kind !== 'folder').length;
+    toast(`Proyecto importado: ${n} archivos. Archivo principal: ${proj.main}. Para guardarlo en Drive: Ctrl+S.`, { type: 'ok', timeout: 6000 });
+    if (proj.warnings.length) showZipWarnings(proj.warnings);
   } catch (err) {
     console.error(err);
-    toast('No se pudo leer el .zip: ' + err.message, { type: 'error' });
+    toast('No se pudo leer el .zip: ' + err.message, { type: 'error', timeout: 8000 });
+  } finally {
+    if (!state.project) showStartDialog();
   }
 }
 
-function guessCompiler(src) {
-  const m = src.match(/%\s*!TeX\s+(?:TS-)?program\s*=\s*(\w+)/i);
-  if (m && ENGINES[m[1].toLowerCase()]) return m[1].toLowerCase();
-  if (/\\usepackage(\[[^\]]*\])?\{(fontspec|polyglossia|unicode-math)\}/.test(src)) return 'xelatex';
-  return 'pdflatex';
+function showZipWarnings(list) {
+  toast(h('div', {}, h('b', {}, 'Advertencias al abrir el .zip:'),
+    h('ul', { style: { margin: '4px 0 0', paddingLeft: '18px' } }, ...list.slice(0, 6).map(w => h('li', {}, w)), list.length > 6 ? h('li', {}, `… y ${list.length - 6} más`) : null)),
+  { type: 'warn', timeout: 15000 });
 }
 
-const slug = (s) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '').toLowerCase() || 'proyecto';
+// ================================================================== Google Drive
+function driveConfig() {
+  const d = settings.drive || {};
+  return {
+    clientId: d.clientId || DRIVE_CONFIG.clientId || '',
+    apiKey: d.apiKey || DRIVE_CONFIG.apiKey || '',
+    appId: d.appId || DRIVE_CONFIG.appId || '',
+    loginHint: d.account || '',
+  };
+}
+function applyDriveConfig() { drive.configure(driveConfig()); drive.preload(); }
+const driveEmail = () => (drive.currentUser()?.email || '').toLowerCase();
+const GUIDE_URL = 'https://github.com/LAG-fc/Herramienta_Elo/blob/HEAD/docs/GOOGLE-DRIVE.md';
 
-function mimeFor(path) {
-  return { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', svg: 'image/svg+xml', webp: 'image/webp', pdf: 'application/pdf', bmp: 'image/bmp', eps: 'application/postscript' }[ext(path)] || 'application/octet-stream';
+function updateSaveUi() {
+  const btn = $('#btn-save'), st = $('#st-saved');
+  const p = state.project;
+  let cls = 'idle', txt = '—', title = 'Guardar en Google Drive (Ctrl+S)';
+  if (p) {
+    const where = p.drive ? `${p.drive.folderName ? p.drive.folderName + '/' : ''}${p.drive.name}` : '';
+    if (state.uploading) { cls = 'saving'; txt = 'guardando en Drive…'; title = 'Subiendo a Google Drive…'; }
+    else if (state.saveError) { cls = 'error'; txt = '⚠ no se guardó en Drive'; title = state.saveError + ' (clic para reintentar)'; }
+    else if (isDirty()) { cls = 'dirty'; txt = p.drive ? 'cambios sin guardar' : 'sin guardar en Drive'; title = (p.drive ? `Guardar los cambios en ${where}` : 'Guardar el proyecto en Google Drive por primera vez') + ' (Ctrl+S)'; }
+    else if (p.drive) { cls = 'saved'; txt = `en Drive · ${whenShort(p.drive.savedAt)}`; title = `Guardado en Google Drive: ${where}${p.drive.account ? ' · ' + p.drive.account : ''}`; }
+    else { cls = 'local'; txt = 'no está en Drive'; title = 'Este proyecto todavía no está en Google Drive (Ctrl+S para guardarlo)'; }
+    document.title = `${isDirty() ? '● ' : ''}${p.name} · AeroTeX`;
+  } else document.title = 'AeroTeX · Editor LaTeX';
+  btn.className = 'tb-btn save ' + cls;
+  btn.title = title;
+  btn.disabled = !p;
+  st.className = 'st-item save-' + cls;
+  st.textContent = txt;
+  st.title = title;
+}
+
+function handleDriveError(err, { retry } = {}) {
+  console.warn('[AeroTeX] Google Drive:', err);
+  if (err && err.code === 'CANCELLED') { toast('Se canceló el inicio de sesión de Google.', { type: 'info', timeout: 3500 }); return; }
+  const action = err && err.code === 'AUTH'
+    ? { label: 'Reconectar', onClick: () => (retry ? retry() : ensureDriveSession()) }
+    : (retry ? { label: 'Reintentar', onClick: retry } : null);
+  toast((err && err.message) || String(err), { type: 'error', timeout: 12000, action });
+}
+
+/** Garantiza la sesión de Google (si hace falta abre la ventana de inicio de sesión). */
+async function ensureDriveSession({ interactive = true } = {}) {
+  if (!drive.isConfigured()) {
+    if (!interactive || !(await showDriveSetup())) return false;
+  }
+  if (drive.hasToken()) return true;
+  if (!interactive) return false;
+  try {
+    let u = await drive.signIn();
+    const want = (driveConfig().loginHint || '').toLowerCase();
+    if (want && u.email && u.email.toLowerCase() !== want) {
+      const c = await modal({
+        title: 'Otra cuenta de Google', tag: 'GOOGLE DRIVE',
+        body: h('p', { class: 'help-p', style: { margin: 0, color: 'var(--fg)' } }, 'Entraste como ', h('b', {}, u.email), ', pero AeroTeX está configurado para guardar en ', h('b', {}, want), '.'),
+        actions: [{ label: 'Cancelar', value: null }, { label: 'Seguir con esta cuenta', value: 'keep' }, { label: 'Cambiar de cuenta', primary: true, value: 'switch' }],
+      });
+      if (c === 'switch') { drive.signOut(); u = await drive.signIn({ selectAccount: true }); }
+      else if (c !== 'keep') { drive.signOut(); return false; }
+    }
+    toast(`Conectado a Google Drive${u.email ? ' como ' + u.email : ''}.`, { type: 'ok', timeout: 3000 });
+    return true;
+  } catch (err) {
+    handleDriveError(err);
+    return false;
+  }
+}
+
+/** Carpeta de Drive donde se guardan los proyectos (se elige una vez por cuenta). */
+async function ensureFolder({ change = false } = {}) {
+  const email = driveEmail();
+  const f = settings.driveFolder;
+  if (!change && f && f.id && (!f.account || !email || f.account === email)) {
+    if (state.folderChecked === f.id) return f;
+    try {
+      const meta = await drive.getFile(f.id, 'id,name,mimeType,trashed');
+      if (!meta.trashed && meta.mimeType === drive.FOLDER_MIME) {
+        f.name = meta.name; state.folderChecked = f.id; saveSettings();
+        return f;
+      }
+    } catch (err) { if (err.code !== 'NOT_FOUND') throw err; }
+    toast(`La carpeta «${f.name}» ya no está disponible en Drive: elegila de nuevo.`, { type: 'warn', timeout: 8000 });
+  }
+  return chooseFolder();
+}
+
+async function chooseFolder() {
+  const canPick = drive.canPick();
+  const body = h('div', {},
+    h('p', { class: 'help-p' }, 'Elegí la carpeta de tu Google Drive donde AeroTeX guarda los proyectos (por ejemplo ', h('b', {}, 'Mi unidad › UTN'), '). Se elige una sola vez; después se cambia en Ajustes.'),
+    canPick ? null : h('p', { class: 'help-p', style: { color: 'var(--warn)' } }, 'Para elegir una carpeta que ya existe falta cargar la clave de API y el número de proyecto (Ajustes → Google Drive → Editar). Mientras tanto podés crear una carpeta nueva.'),
+    h('p', { class: 'help-p', style: { fontSize: '12px' } }, 'AeroTeX solo accede a esa carpeta y a los archivos que guarda en ella: no puede ver el resto de tu Drive.'),
+  );
+  const choice = await modal({
+    title: 'Carpeta de Google Drive', tag: 'DESTINO', body,
+    actions: [{ label: 'Cancelar', value: null }, { label: 'Crear carpeta nueva…', value: 'create' }, ...(canPick ? [{ label: 'Elegir carpeta…', primary: true, value: 'pick' }] : [])],
+  });
+  if (!choice) return null;
+  let folder;
+  if (choice === 'pick') {
+    const r = await drive.pick({ kind: 'folder', title: 'Elegí la carpeta para tus proyectos (por ejemplo UTN)' });
+    if (!r) return null;
+    folder = { id: r.id, name: r.name };
+  } else {
+    const name = await promptText('Crear carpeta en Mi unidad', 'Nombre de la carpeta', 'AeroTeX', {
+      help: 'Se crea dentro de Mi unidad. Si la carpeta ya existe (por ejemplo UTN), elegila con «Elegir carpeta…» para no duplicarla.',
+    });
+    if (!name) return null;
+    const r = await drive.createFolder(name);
+    folder = { id: r.id, name: r.name };
+  }
+  settings.driveFolder = { ...folder, account: driveEmail() };
+  state.folderChecked = folder.id;
+  saveSettings();
+  toast(`Carpeta de Drive: ${folder.name}`, { type: 'ok', timeout: 3000 });
+  return settings.driveFolder;
+}
+
+/** Botón «Abrir»: elegir un proyecto de Google Drive. Devuelve true si se abrió. */
+async function openFromDrive() {
+  if (!(await ensureDriveSession())) return false;
+  let folder;
+  try { folder = await ensureFolder(); } catch (err) { handleDriveError(err, { retry: openFromDrive }); return false; }
+  if (!folder) return false;
+  const listHost = h('div', { class: 'drive-list' }, h('div', { class: 'drive-empty' }, 'Cargando la carpeta…'));
+  const body = h('div', {},
+    h('div', { class: 'drive-head' },
+      h('span', { class: 'chip', title: 'Cuenta de Google' }, icon('user'), driveEmail() || 'cuenta de Google'),
+      h('span', { class: 'chip', title: 'Carpeta' }, icon('folder'), folder.name)),
+    listHost,
+    h('p', { class: 'help-p', style: { fontSize: '12px', marginTop: '10px', marginBottom: 0 } }, 'Se listan los proyectos que AeroTeX guardó en esta carpeta. Para abrir un .zip o un .tex que subiste por tu cuenta a Drive, usá «Buscar en Drive…».'),
+  );
+  const fill = async (ctx) => {
+    try {
+      const files = (await drive.listFolder(folder.id)).filter(f => /\.(zip|tex)$/i.test(f.name));
+      if (!files.length) { listHost.replaceChildren(h('div', { class: 'drive-empty' }, `Todavía no hay proyectos en «${folder.name}». Creá uno nuevo y guardalo con Ctrl+S.`)); return; }
+      listHost.replaceChildren(...files.map(f => {
+        const isOpen = state.project?.drive?.fileId === f.id;
+        return h('button', { class: 'drive-row' + (isOpen ? ' current' : ''), type: 'button', title: f.name, onclick: () => ctx.close({ action: 'open', file: f }) },
+          icon(/\.zip$/i.test(f.name) ? 'zip' : 'file-tex'),
+          h('span', { class: 'n' }, f.name),
+          h('span', { class: 'm' }, `${fmtDate(Date.parse(f.modifiedTime))}${f.size ? ' · ' + formatBytes(+f.size) : ''}${isOpen ? ' · abierto' : ''}`));
+      }));
+    } catch (err) {
+      listHost.replaceChildren(h('div', { class: 'drive-empty err' }, err.message));
+    }
+  };
+  const result = await modal({
+    title: 'Abrir desde Google Drive', tag: 'PROYECTOS', body,
+    onOpen: (ctx) => { fill(ctx); },
+    actions: [
+      { label: 'Cambiar carpeta…', value: { action: 'folder' } },
+      ...(drive.canPick() ? [{ label: 'Buscar en Drive…', value: { action: 'pick' } }] : []),
+      { label: 'Cerrar', value: null },
+    ],
+  });
+  if (!result) return false;
+  if (result.action === 'folder') {
+    try { if (await ensureFolder({ change: true })) return openFromDrive(); } catch (err) { handleDriveError(err); }
+    return false;
+  }
+  let file = result.file;
+  if (result.action === 'pick') {
+    try { file = await drive.pick({ kind: 'file', parentId: folder.id, title: 'Elegí un proyecto (.zip) o un archivo .tex' }); }
+    catch (err) { handleDriveError(err); return false; }
+    if (!file) return false;
+  }
+  if (!(await confirmLeave())) return false;
+  return openDriveFile(file);
+}
+
+/** Descarga y abre un archivo de Drive (.zip de proyecto o .tex suelto). */
+async function openDriveFile(file) {
+  const closeToast = toast(`Abriendo «${file.name || 'archivo'}» desde Google Drive…`, { type: 'info', timeout: 0 });
+  try {
+    // Primero los datos (revisión) y después el contenido: si alguien lo cambia
+    // en el medio, al guardar se detecta el conflicto en vez de pisarlo.
+    const meta = await drive.getFile(file.id);
+    if (meta.trashed) throw new Error(`«${meta.name}» está en la papelera de Drive.`);
+    const data = await drive.download(file.id);
+    const folderId = (meta.parents && meta.parents[0]) || null;
+    let folderName = folderId && folderId === settings.driveFolder?.id ? settings.driveFolder.name : '';
+    if (folderId && !folderName) folderName = await drive.getFile(folderId, 'name').then(r => r.name).catch(() => '');
+    const base = meta.name.replace(/\.(zip|tex)$/i, '');
+    if (/\.zip$/i.test(meta.name)) {
+      const proj = await readProjectZip(data, base);
+      loadProject({
+        ...proj, name: base,
+        drive: { fileId: meta.id, name: meta.name, folderId, folderName, headRevisionId: meta.headRevisionId || '', account: driveEmail(), savedAt: Date.parse(meta.modifiedTime) || Date.now(), size: +meta.size || data.length },
+      });
+      if (proj.warnings.length) showZipWarnings(proj.warnings);
+      else toast(`Abierto desde Drive: ${folderName ? folderName + '/' : ''}${meta.name}`, { type: 'ok', timeout: 2500 });
+    } else if (/\.tex$/i.test(meta.name)) {
+      const content = new TextDecoder('utf-8').decode(data);
+      const path = normalizePath(meta.name) || 'main.tex';
+      loadProject({ name: base, files: [{ path, kind: 'text', content }], main: path, compiler: guessCompiler(content) }, { dirty: true });
+      toast(`Se abrió «${meta.name}» como proyecto nuevo. Al guardar (Ctrl+S) se crea «${safeFileName(base)}.zip» con el proyecto completo; el .tex original no se modifica.`, { type: 'info', timeout: 10000 });
+    } else {
+      throw new Error('AeroTeX abre proyectos .zip o archivos .tex.');
+    }
+    settings.lastDriveFile = { id: meta.id, name: meta.name, account: driveEmail() };
+    saveSettings();
+    return true;
+  } catch (err) {
+    if (err instanceof drive.DriveError) handleDriveError(err, { retry: () => openDriveFile(file) });
+    else toast('No se pudo abrir el archivo: ' + err.message, { type: 'error', timeout: 10000 });
+    return false;
+  } finally {
+    closeToast();
+  }
+}
+
+/**
+ * Guarda el proyecto en Google Drive.
+ *  · Primera vez (o «copia»): pregunta el nombre y crea «Nombre.zip» en la carpeta.
+ *  · Después: reescribe ese mismo archivo, comprobando antes que nadie lo
+ *    haya cambiado desde otra pestaña o computadora.
+ * Devuelve true si quedó guardado.
+ */
+async function saveToDrive({ asCopy = false, auto = false } = {}) {
+  if (!state.project) return false;
+  if (state.saving) {
+    if (!asCopy && !auto) state.saveAgain = true;
+    return state.saving;
+  }
+  const run = doSave({ asCopy, auto });
+  state.saving = run;
+  let ok = false;
+  try { ok = await run; }
+  finally { state.saving = null; updateSaveUi(); }
+  if (state.saveAgain) {
+    state.saveAgain = false;
+    if (ok && isDirty()) return saveToDrive();
+  }
+  return ok;
+}
+
+async function doSave({ asCopy, auto }) {
+  const p = state.project;
+  try {
+    if (!(await ensureDriveSession({ interactive: !auto }))) return false;
+    let email = driveEmail();
+    let target = !asCopy && p.drive ? p.drive : null;
+
+    // El proyecto se abrió desde otra cuenta de Google
+    if (target && target.account && email && target.account !== email) {
+      if (auto) return false;
+      const c = await modal({
+        title: 'Otra cuenta de Google', tag: 'GOOGLE DRIVE',
+        body: h('p', { class: 'help-p', style: { margin: 0, color: 'var(--fg)' } }, 'Este proyecto está en el Drive de ', h('b', {}, target.account), ', pero ahora estás conectado como ', h('b', {}, email), '.'),
+        actions: [{ label: 'Cancelar', value: null }, { label: 'Guardar una copia en esta cuenta', value: 'copy' }, { label: 'Cambiar de cuenta', primary: true, value: 'switch' }],
+      });
+      if (c === 'copy') { target = null; asCopy = true; }
+      else if (c === 'switch') {
+        drive.signOut();
+        if (!(await ensureDriveSession())) return false;
+        email = driveEmail();
+        if (target.account !== email) { toast(`Seguís conectado como ${email}.`, { type: 'warn' }); return false; }
+      } else return false;
+    }
+
+    // Comprobar el archivo en Drive antes de reescribirlo
+    if (target) {
+      let remote = null;
+      try { remote = await drive.getFile(target.fileId); } catch (err) { if (err.code !== 'NOT_FOUND') throw err; }
+      if (!remote || remote.trashed) {
+        if (auto) return false;
+        const ok = await confirmDialog('El archivo ya no está en Drive', `No se encontró «${target.name}» en Google Drive (¿se borró o está en la papelera?). ¿Guardar el proyecto como un archivo nuevo?`, { okLabel: 'Guardar como nuevo' });
+        if (!ok) return false;
+        target = null;
+      } else if (target.headRevisionId && remote.headRevisionId && remote.headRevisionId !== target.headRevisionId) {
+        if (auto) {
+          state.saveError = `«${remote.name}» cambió en Drive desde otra pestaña o computadora: guardá a mano para decidir qué hacer.`;
+          toast(state.saveError, { type: 'warn', timeout: 12000, action: { label: 'Guardar…', onClick: () => saveToDrive() } });
+          return false;
+        }
+        const c = await modal({
+          title: 'El archivo cambió en Drive', tag: 'CONFLICTO',
+          body: h('div', {},
+            h('p', { class: 'help-p', style: { color: 'var(--fg)' } }, `«${remote.name}» se modificó en Google Drive el ${fmtDate(Date.parse(remote.modifiedTime))}, después de que lo abriste acá (quizás desde otra pestaña o computadora).`),
+            h('p', { class: 'help-p', style: { marginBottom: 0 } }, 'Si lo sobrescribís, esa otra versión no se pierde: queda en el historial de Drive (clic derecho sobre el archivo → Información del archivo → Administrar versiones).')),
+          actions: [{ label: 'Cancelar', value: null }, { label: 'Guardar como copia', value: 'copy' }, { label: 'Sobrescribir', danger: true, value: 'overwrite' }],
+        });
+        if (!c) return false;
+        if (c === 'copy') { target = null; asCopy = true; }
+      }
+      // Si el .zip se renombró en Drive (y no en AeroTeX), se respeta ese nombre
+      if (target && remote && remote.name !== target.name && `${safeFileName(p.name)}.zip` === target.name) {
+        p.name = remote.name.replace(/\.zip$/i, '');
+        $('#project-name').textContent = p.name;
+      }
+    }
+
+    // Destino nuevo: primer guardado o copia
+    let dest = null;
+    if (!target) {
+      if (auto) return false;
+      dest = await firstSaveDialog({ asCopy });
+      if (!dest) return false;
+      p.name = dest.baseName;
+      $('#project-name').textContent = p.name;
+    }
+
+    // Armar el .zip (se verifica antes de subirlo)
+    syncEditors();
+    persistProject();
+    const snapRev = state.rev;
+    const { blob, manifest } = await buildProjectZip(p, state.files);
+    state.uploading = true;
+    updateSaveUi();
+    const metadata = {
+      name: dest ? dest.fileName : `${safeFileName(p.name)}.zip`,
+      mimeType: drive.ZIP_MIME,
+      description: `Proyecto LaTeX de AeroTeX · archivo principal: ${p.main} · ${manifest.files.length} archivos`,
+      appProperties: { aerotex: '1', main: p.main.slice(0, 90) },
+    };
+    let meta;
+    if (dest && dest.replaceId) meta = await drive.upload({ id: dest.replaceId, metadata, blob });
+    else if (dest) meta = await drive.upload({ metadata: { ...metadata, parents: [dest.folder.id] }, blob });
+    else meta = await drive.upload({ id: target.fileId, metadata, blob });
+    if (meta.size != null && Number(meta.size) !== blob.size) throw new Error(`Drive guardó ${meta.size} bytes y se esperaban ${blob.size}. Volvé a guardar.`);
+
+    p.drive = {
+      fileId: meta.id, name: meta.name,
+      folderId: (meta.parents && meta.parents[0]) || dest?.folder.id || target?.folderId || null,
+      folderName: dest ? dest.folder.name : (target?.folderName || ''),
+      headRevisionId: meta.headRevisionId || '', account: email, savedAt: Date.now(), size: blob.size,
+    };
+    // Lo que entró en este .zip queda guardado; lo que se editó mientras subía, no.
+    state.savedRev = snapRev;
+    for (const path of [...state.dirty]) if ((state.fileRev.get(path) || 0) <= snapRev) state.dirty.delete(path);
+    state.saveError = '';
+    settings.lastDriveFile = { id: meta.id, name: meta.name, account: email };
+    saveSettings();
+    renderTabs();
+    if (!auto) toast(`Guardado en Drive: ${p.drive.folderName ? p.drive.folderName + '/' : ''}${meta.name} · ${formatBytes(blob.size)}`, { type: 'ok', timeout: 3000 });
+    return true;
+  } catch (err) {
+    state.saveError = (err && err.message) || String(err);
+    if (err instanceof drive.DriveError) handleDriveError(err, { retry: () => saveToDrive({ asCopy }) });
+    else {
+      console.error(err);
+      toast('No se pudo guardar en Drive: ' + state.saveError, { type: 'error', timeout: 12000, action: { label: 'Reintentar', onClick: () => saveToDrive({ asCopy }) } });
+    }
+    return false;
+  } finally {
+    state.uploading = false;
+  }
+}
+
+/** Diálogo del primer guardado: nombre del .zip y carpeta. */
+async function firstSaveDialog({ asCopy = false } = {}) {
+  let folder = await ensureFolder();
+  if (!folder) return null;
+  const p = state.project;
+  let nameValue = safeFileName(asCopy ? `${p.name} (copia)` : p.name);
+  for (;;) {
+    const input = h('input', { type: 'text', value: nameValue, spellcheck: 'false', autocomplete: 'off' });
+    const err = h('div', { class: 'help', style: { color: 'var(--err)' } });
+    const replace = h('input', { type: 'checkbox' });
+    const replaceRow = h('label', { class: 'check-row', hidden: true }, replace, 'Reemplazar el archivo que ya existe');
+    let existing = [];
+    const fileName = () => safeFileName(input.value.trim().replace(/\.zip$/i, '')) + '.zip';
+    const clash = () => existing.find(f => f.name.toLowerCase() === fileName().toLowerCase());
+    const check = () => {
+      const c = clash();
+      replaceRow.hidden = !c;
+      err.textContent = c && !replace.checked ? `Ya hay un «${c.name}» en ${folder.name}: cambiá el nombre o marcá «Reemplazar».` : '';
+    };
+    const loading = drive.listFolder(folder.id).then(r => { existing = r; check(); }).catch(() => {});
+    input.addEventListener('input', () => { nameValue = input.value; check(); });
+    replace.addEventListener('change', check);
+    const body = h('div', {},
+      h('div', { class: 'drive-head' },
+        h('span', { class: 'chip', title: 'Cuenta de Google' }, icon('user'), driveEmail() || 'cuenta de Google'),
+        h('span', { class: 'chip', title: 'Carpeta de destino' }, icon('folder'), folder.name)),
+      h('div', { class: 'field' }, h('label', {}, 'Nombre del archivo'), h('div', { class: 'input-suffix' }, input, h('span', {}, '.zip')), err, replaceRow),
+      h('p', { class: 'help-p', style: { fontSize: '12px', marginBottom: 0 } },
+        'Se crea un .zip con todos los archivos y carpetas del proyecto, más un índice ', h('code', {}, MANIFEST),
+        ' con el archivo principal, el motor, el comando para compilarlo en una PC y una huella SHA-256 de cada archivo para comprobar que se extraiga completo. ',
+        'Las próximas veces, ', h('kbd', {}, 'Ctrl'), '+', h('kbd', {}, 'S'), ' reescribe este mismo archivo.'),
+    );
+    const r = await modal({
+      title: asCopy ? 'Guardar una copia en Google Drive' : 'Guardar en Google Drive', tag: asCopy ? 'COPIA' : 'PRIMER GUARDADO', body,
+      actions: [
+        { label: 'Cambiar carpeta…', value: 'folder' },
+        { label: 'Cancelar', value: null },
+        {
+          label: 'Guardar', primary: true, getValue: () => 'save',
+          validate: async () => {
+            if (!input.value.trim()) { err.textContent = 'Escribí un nombre.'; return false; }
+            await loading;
+            check();
+            return !(clash() && !replace.checked);
+          },
+        },
+      ],
+    });
+    if (r === 'folder') { folder = (await ensureFolder({ change: true })) || folder; continue; }
+    if (r !== 'save') return null;
+    const c = clash();
+    return { folder, fileName: fileName(), baseName: fileName().replace(/\.zip$/i, ''), replaceId: c && replace.checked ? c.id : null };
+  }
+}
+
+/** Ctrl+S: compila y guarda en Drive. */
+let lastSaveKey = 0;
+function saveAndCompile() {
+  if (Date.now() - lastSaveKey < 400) return;
+  lastSaveKey = Date.now();
+  compile();
+  if (!state.project) return;
+  if (!drive.isConfigured()) {
+    if (!state.warnedNoDrive) {
+      state.warnedNoDrive = true;
+      toast('Compilando. Para que Ctrl+S también guarde en Google Drive, falta conectarlo (una sola vez).', { type: 'warn', timeout: 10000, action: { label: 'Conectar', onClick: () => saveToDrive() } });
+    }
+    return;
+  }
+  saveToDrive();
+}
+
+/** Guardado automático opcional (Ajustes): solo proyectos que ya están en Drive. */
+function autoSaveTick() {
+  const min = +settings.driveAutosave;
+  if (!min || !state.project?.drive || !isDirty() || state.saving || !drive.hasToken()) return;
+  if (document.querySelector('.modal-backdrop')) return;
+  if (Date.now() - state.lastChange < 4000) return; // esperar a que deje de escribir
+  if (Date.now() - (state.project.drive.savedAt || 0) < min * 60000) return;
+  saveToDrive({ auto: true });
+}
+
+/** Datos de Google Cloud (ID de cliente, clave de API, número de proyecto). */
+async function showDriveSetup() {
+  const mk = (value, placeholder) => h('input', { type: 'text', value: value || '', placeholder, spellcheck: 'false', autocomplete: 'off' });
+  const cid = mk(settings.drive.clientId || DRIVE_CONFIG.clientId, '1234567890-abcdef.apps.googleusercontent.com');
+  const key = mk(settings.drive.apiKey || DRIVE_CONFIG.apiKey, 'AIza…');
+  const app = mk(settings.drive.appId || DRIVE_CONFIG.appId, '123456789012');
+  const acc = mk(settings.drive.account, 'usuario@alumnos.frh.utn.edu.ar');
+  const err = h('div', { class: 'help', style: { color: 'var(--err)', marginBottom: '10px' } });
+  const origin = location.origin;
+  const body = h('div', {},
+    h('p', { class: 'help-p' }, 'AeroTeX guarda tus proyectos en tu Google Drive. Google exige que cada sitio tenga sus propios datos de acceso: se crean gratis, una sola vez, en Google Cloud (unos 10 minutos). Guía completa: ',
+      h('a', { href: GUIDE_URL, target: '_blank', rel: 'noopener' }, 'docs/GOOGLE-DRIVE.md'), '.'),
+    h('details', { class: 'steps' }, h('summary', {}, 'Ver los pasos resumidos'),
+      h('ol', {},
+        h('li', {}, 'Entrá a ', h('b', {}, 'console.cloud.google.com'), ' y creá un proyecto (por ejemplo «AeroTeX»).'),
+        h('li', {}, 'APIs y servicios → Biblioteca: habilitá ', h('b', {}, 'Google Drive API'), ' y ', h('b', {}, 'Google Picker API'), '.'),
+        h('li', {}, 'Google Auth Platform (pantalla de consentimiento): público ', h('b', {}, 'Externo'), '; en «Público» agregá tu cuenta como ', h('b', {}, 'usuario de prueba'), '.'),
+        h('li', {}, 'Credenciales → Crear → ', h('b', {}, 'ID de cliente de OAuth'), ' → Aplicación web. En «Orígenes de JavaScript autorizados» poné ', h('code', {}, origin), '.'),
+        h('li', {}, 'Credenciales → Crear → ', h('b', {}, 'Clave de API'), '. Restringila a sitios web ', h('code', {}, origin + '/*'), ' y a la API «Google Picker API».'),
+        h('li', {}, 'El ', h('b', {}, 'número de proyecto'), ' está en el Panel del proyecto (Información del proyecto).'))),
+    h('div', { class: 'field' }, h('label', {}, 'ID de cliente OAuth'), cid),
+    h('div', { class: 'field' }, h('label', {}, 'Clave de API (para el selector de archivos)'), key),
+    h('div', { class: 'field' }, h('label', {}, 'Número de proyecto'), app),
+    h('div', { class: 'field' }, h('label', {}, 'Cuenta de Google donde guardar (opcional)'), acc,
+      h('div', { class: 'help' }, 'Se sugiere al iniciar sesión, y AeroTeX avisa si entrás con otra cuenta.')),
+    err,
+    h('p', { class: 'help-p', style: { fontSize: '12px', marginBottom: 0 } }, 'Estos datos no son secretos y quedan guardados solo en este navegador. Para no cargarlos en cada computadora se pueden dejar fijos en assets/js/drive-config.js (la cuenta, mejor no: el repositorio es público).'),
+  );
+  const ok = await modal({
+    title: 'Conectar con Google Drive', tag: 'CONFIGURACIÓN', body, wide: true,
+    actions: [
+      { label: 'Cancelar', value: null },
+      {
+        label: 'Guardar y conectar', primary: true, getValue: () => true,
+        validate: () => {
+          const msgs = [];
+          if (!/^[\w-]+\.apps\.googleusercontent\.com$/.test(cid.value.trim())) msgs.push('El ID de cliente termina en .apps.googleusercontent.com.');
+          if (key.value.trim() && !/^AIza[\w-]{30,}$/.test(key.value.trim())) msgs.push('La clave de API empieza con «AIza».');
+          if (app.value.trim() && !/^\d{6,}$/.test(app.value.trim())) msgs.push('El número de proyecto tiene solo dígitos.');
+          if (acc.value.trim() && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(acc.value.trim())) msgs.push('La cuenta no parece un correo válido.');
+          err.textContent = msgs.join(' ');
+          return !msgs.length;
+        },
+      },
+    ],
+  });
+  if (!ok) return false;
+  const own = (v, def) => (v === (def || '') ? '' : v); // no duplicar lo que ya está en drive-config.js
+  settings.drive = {
+    clientId: own(cid.value.trim(), DRIVE_CONFIG.clientId),
+    apiKey: own(key.value.trim(), DRIVE_CONFIG.apiKey),
+    appId: own(app.value.trim(), DRIVE_CONFIG.appId),
+    account: acc.value.trim().toLowerCase(),
+  };
+  saveSettings();
+  applyDriveConfig();
+  return drive.isConfigured();
 }
 
 // ================================================================== Archivos
-function normalizePath(p) {
-  p = String(p).trim().replace(/\\/g, '/').replace(/\/{2,}/g, '/').replace(/^\.?\//, '').replace(/\/$/, '');
-  if (!p) return '';
-  const parts = p.split('/');
-  if (parts.some(s => !s || s === '.' || s === '..' || /[<>:"|?*\u0000-\u001f]/.test(s))) return '';
-  return parts.join('/');
-}
-
 function initSidebar() {
   $('#btn-new-file').addEventListener('click', () => newFile(state.selectedDir));
   $('#btn-new-folder').addEventListener('click', () => newFolder(state.selectedDir));
-  $('#btn-upload').addEventListener('click', () => { uploadTarget = state.selectedDir; $('#file-input').click(); });
+  $('#btn-upload').addEventListener('click', () => { if (!state.project) return; uploadTarget = state.selectedDir; $('#file-input').click(); });
   $('#file-input').addEventListener('change', (e) => { uploadFiles([...e.target.files], uploadTarget); e.target.value = ''; });
   $('#zip-input').addEventListener('change', (e) => { if (e.target.files[0]) importZip(e.target.files[0]); e.target.value = ''; });
+  // Si se cancela la elección del .zip desde la pantalla de inicio, volver a ella
+  $('#zip-input').addEventListener('cancel', () => { if (!state.project) showStartDialog(); });
 
   // Arrastrar archivos desde el sistema operativo
   const sec = $('#files-section');
@@ -557,7 +1139,7 @@ function renderTree() {
   };
   walk(model, 0);
   tree.replaceChildren(frag);
-  if (!state.files.size) tree.append(h('div', { class: 'outline-empty' }, 'Proyecto vacío.'));
+  if (!state.files.size) tree.append(h('div', { class: 'outline-empty' }, state.project ? 'Proyecto vacío.' : 'Ningún proyecto abierto. Usá «Abrir» o creá uno nuevo.'));
 }
 
 function entryMenu(path, type, anchor) {
@@ -589,6 +1171,7 @@ function uniquePath(path) {
 }
 
 async function newFile(dir = '') {
+  if (!state.project) return;
   const name = await promptText('Nuevo archivo', 'Nombre (con extensión)', dir ? dir + '/seccion.tex' : 'seccion.tex', {
     help: 'Podés incluir carpetas: secciones/06-anexo.tex. Para incluirlo en el documento usá \\input{secciones/06-anexo}.',
     validate: (v) => !normalizePath(v) ? 'Nombre inválido.' : state.files.has(normalizePath(v)) ? 'Ya existe un archivo con ese nombre.' : '',
@@ -598,13 +1181,14 @@ async function newFile(dir = '') {
   const content = ext(path) === 'tex' ? `% ${basename(path)}\n\\section{${basename(path).replace(/\.tex$/, '').replace(/^\d+[-_]/, '').replace(/[-_]/g, ' ')}}\n\n` : '';
   const f = { path, kind: isTextPath(path) ? 'text' : 'text', content, size: content.length };
   state.files.set(path, f);
-  await store.putFile({ projectId: state.project.id, path, kind: f.kind, content });
+  markDirty(path);
   expandTo(path);
   openFile(path);
   renderTree();
 }
 
 async function newFolder(dir = '') {
+  if (!state.project) return;
   const name = await promptText('Nueva carpeta', 'Nombre', dir ? dir + '/carpeta' : 'figuras', {
     validate: (v) => !normalizePath(v) ? 'Nombre inválido.' : '',
   });
@@ -612,7 +1196,7 @@ async function newFolder(dir = '') {
   const path = normalizePath(name);
   if ([...state.files.keys()].some(k => k === path + '/' || k.startsWith(path + '/'))) { state.expanded.add(path); renderTree(); return; }
   state.files.set(path + '/', { path: path + '/', kind: 'folder', content: '', size: 0 });
-  await store.putFile({ projectId: state.project.id, path: path + '/', kind: 'folder', content: '' });
+  markDirty();
   expandTo(path + '/x');
   state.selectedDir = path;
   renderTree();
@@ -646,14 +1230,14 @@ async function uploadFiles(list, dir = '') {
       f = { path, kind: 'binary', content: blob, size: blob.size };
     }
     state.files.set(path, f);
-    recs.push({ projectId: state.project.id, path, kind: f.kind, content: f.content });
+    recs.push({ path, kind: f.kind });
     count++;
     expandTo(path);
   }
   if (!recs.length) return;
   // Quitar marcador de carpeta vacía si ahora tiene contenido
-  if (dir && state.files.has(dir + '/')) { state.files.delete(dir + '/'); await store.deleteFiles(state.project.id, [dir + '/']); }
-  await store.putFiles(recs);
+  if (dir && state.files.has(dir + '/')) state.files.delete(dir + '/');
+  for (const r of recs) markDirty(r.path);
   renderTree();
   persistProject();
   toast(`${count} archivo${count > 1 ? 's' : ''} subido${count > 1 ? 's' : ''}${dir ? ' a ' + dir + '/' : ''}.`, { type: 'ok', timeout: 2500 });
@@ -675,7 +1259,7 @@ async function pasteImage(file) {
   const path = uniquePath(normalizePath(name));
   const blob = new Blob([await file.arrayBuffer()], { type: file.type });
   state.files.set(path, { path, kind: 'binary', content: blob, size: blob.size });
-  await store.putFile({ projectId: state.project.id, path, kind: 'binary', content: blob });
+  markDirty(path);
   expandTo(path);
   renderTree();
   const label = basename(path).replace(/\.[^.]+$/, '').replace(/[^\w-]/g, '-');
@@ -718,8 +1302,7 @@ async function moveEntry(src, targetDir, newName) {
     }
   }
   if (!moves.length) return;
-  await saveNow();
-  await store.moveFiles(state.project.id, moves);
+  syncEditors();
   for (const { from, to } of moves) {
     const f = state.files.get(from);
     state.files.delete(from);
@@ -728,6 +1311,8 @@ async function moveEntry(src, targetDir, newName) {
     state.tabs = state.tabs.map(t => t === from ? to : t);
     if (state.active === from) state.active = to;
     if (state.project.main === from) state.project.main = to;
+    state.dirty.delete(from);
+    markDirty(to.endsWith('/') ? null : to); // la copia de Drive todavía tiene la ruta vieja
   }
   expandTo(dest + (isDir ? '/x' : ''));
   if (isDir) state.expanded.add(dest);
@@ -742,13 +1327,13 @@ async function deleteEntry(path, isDir) {
   const victims = [...state.files.keys()].filter(k => isDir ? (k === target + '/' || k.startsWith(target + '/')) : k === target);
   const msg = isDir ? `¿Eliminar la carpeta «${target}» y sus ${victims.filter(v => !v.endsWith('/')).length} archivo(s)?` : `¿Eliminar «${target}»?`;
   if (!(await confirmDialog('Eliminar', msg + ' No se puede deshacer.', { okLabel: 'Eliminar', danger: true }))) return;
-  await store.deleteFiles(state.project.id, victims);
   for (const v of victims) {
     state.files.delete(v);
     state.dirty.delete(v);
     editor.closeSession(v);
     state.tabs = state.tabs.filter(t => t !== v);
   }
+  markDirty();
   if (victims.includes(state.active)) {
     state.active = null;
     const next = state.tabs.at(-1);
@@ -764,7 +1349,7 @@ async function duplicateEntry(path) {
   const f = state.files.get(path);
   const to = uniquePath(path);
   state.files.set(to, { ...f, path: to });
-  await store.putFile({ projectId: state.project.id, path: to, kind: f.kind, content: f.content });
+  markDirty(to);
   renderTree();
   openFile(to);
 }
@@ -777,7 +1362,7 @@ function downloadEntry(path) {
 
 async function setMain(path) {
   state.project.main = path;
-  await persistProject();
+  markDirty();
   renderTree();
   refreshOutline();
   refreshWordCount();
@@ -871,43 +1456,18 @@ function closeTab(path) {
 
 const persistProjectSoon = debounce(() => persistProject(), 800);
 
-// ---------------------------------------------------------------- Guardado
+// ---------------------------------------------------------------- Cambios
 function onEditorChange(path, value) {
   const f = state.files.get(path);
   if (!f) return;
   f.content = value;
   f.size = value.length;
-  if (!state.dirty.has(path)) { state.dirty.add(path); renderTabs(); }
-  $('#st-saved').textContent = 'sin guardar';
-  saveSoon();
+  const wasDirty = state.dirty.has(path);
+  markDirty(path);
+  if (!wasDirty) renderTabs();
   refreshOutlineSoon();
   refreshWordCountSoon();
   if (settings.autoCompile) scheduleAutoCompile();
-}
-
-const saveSoon = debounce(() => saveNow(), 700);
-
-async function saveNow() {
-  saveSoon.cancel();
-  if (!state.project || !state.dirty.size) return;
-  const paths = [...state.dirty];
-  state.dirty.clear();
-  const recs = paths.filter(p => state.files.has(p)).map(p => {
-    const f = state.files.get(p);
-    return { projectId: state.project.id, path: p, kind: f.kind, content: f.content };
-  });
-  try {
-    await store.putFiles(recs);
-    await persistProject();
-    const t = new Date();
-    $('#st-saved').textContent = 'guardado ' + t.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hour12: false });
-  } catch (err) {
-    for (const p of paths) state.dirty.add(p);
-    console.error(err);
-    $('#st-saved').textContent = '⚠ error al guardar';
-    toast('No se pudo guardar en el navegador: ' + err.message + '. Exportá el proyecto en .zip para no perder cambios.', { type: 'error', timeout: 10000 });
-  }
-  renderTabs();
 }
 
 // ================================================================== Compilación
@@ -929,8 +1489,7 @@ async function compile({ auto = false } = {}) {
     if (!auto) toast(`No existe el archivo principal «${state.project.main}». Elegí uno con el menú ⋯ de un archivo .tex → «Usar como archivo principal».`, { type: 'error', timeout: 8000 });
     return;
   }
-  // Sincronizar el contenido del editor
-  for (const [p, s] of editor.sessions) { const f = state.files.get(p); if (f && f.kind === 'text') f.content = s.getValue(); }
+  syncEditors();
 
   state.compiling = true;
   state.pendingCompile = false;
@@ -956,7 +1515,7 @@ async function compile({ auto = false } = {}) {
     state.abort = null;
     btn.classList.remove('running');
     btn.querySelector('.txt').textContent = 'Compilar';
-    btn.title = 'Compilar (Ctrl+S / Ctrl+Enter)';
+    btn.title = 'Compilar (Ctrl+Enter; Ctrl+S guarda y compila)';
     $('#compile-overlay').hidden = true;
     $('#pdf-stage').classList.remove('stale');
     if (state.pendingCompile) { state.pendingCompile = false; setTimeout(() => compile({ auto: true }), 150); }
@@ -1284,7 +1843,7 @@ function initShortcuts() {
     if (mod && (e.key === 's' || e.key === 'S' || e.key === 'Enter')) {
       e.preventDefault();
       if (document.querySelector('.modal-backdrop')) return;
-      saveNow(); compile();
+      if (e.key === 'Enter') compile(); else saveAndCompile();
     } else if (e.altKey && ['1', '2', '3'].includes(e.key)) {
       e.preventDefault();
       setView({ 1: 'code', 2: 'split', 3: 'pdf' }[e.key]);
@@ -1314,8 +1873,12 @@ function showSettings() {
     c.addEventListener('click', () => { settings.server = s.id; saveSettings(); updateEngineLabels(); showPdfMode(); serverCards.querySelectorAll('.radio-card').forEach(x => x.classList.toggle('selected', x === c)); });
     return c;
   }));
-  const usage = h('span', {}, 'calculando…');
-  store.usage().then(u => { usage.textContent = u ? `${formatBytes(u.usage || 0)} usados de ${formatBytes(u.quota || 0)} disponibles` : 'no disponible'; });
+  let sctx = null;
+  const later = (fn) => () => { if (sctx) sctx.close(null); setTimeout(fn, 0); };
+  const btn = (label, onClick, disabled = false) => h('button', { class: 'btn', type: 'button', onclick: onClick, disabled }, label);
+  const user = drive.currentUser();
+  const configured = drive.isConfigured();
+  const folder = settings.driveFolder;
   const body = h('div', {},
     h('div', { class: 'help-section' }, 'COMPILACIÓN'),
     h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'Servidor'), serverCards),
@@ -1326,10 +1889,23 @@ function showSettings() {
     row('Ajuste de línea', 'Las líneas largas se muestran en varias filas.', check(settings.wrap, v => { settings.wrap = v; saveSettings(); editor.setWrap(v); })),
     row('Modo de teclado', null, sel([['default', 'Normal'], ['vim', 'Vim']], settings.keyboard, v => { settings.keyboard = v; saveSettings(); editor.setKeyboard(v); })),
     row('Tema', null, sel([['dark', 'Oscuro'], ['light', 'Claro']], settings.theme, v => { settings.theme = v; saveSettings(); applyTheme(); })),
-    h('div', { class: 'help-section' }, 'DATOS'),
-    row('Almacenamiento del navegador', usage, h('button', { class: 'btn', onclick: exportZip }, icon('zip'), 'Exportar .zip')),
+    h('div', { class: 'help-section' }, 'GOOGLE DRIVE'),
+    row('Cuenta',
+      drive.hasToken() ? `Conectado como ${user?.email || 'cuenta de Google'}` : (configured ? 'Sin conectar: se conecta al abrir o guardar.' : 'Falta configurar la conexión.'),
+      drive.hasToken()
+        ? btn('Desconectar', () => { drive.signOut(); if (sctx) sctx.close(null); toast('Se cerró la sesión de Google en esta pestaña.', { type: 'info' }); })
+        : btn('Conectar', later(() => ensureDriveSession()), !configured)),
+    row('Carpeta de los proyectos',
+      folder ? `${folder.name}${folder.account ? ' · ' + folder.account : ''}` : 'Sin elegir (se pide al guardar por primera vez).',
+      btn('Cambiar…', later(async () => { if (await ensureDriveSession()) { try { await ensureFolder({ change: true }); } catch (err) { handleDriveError(err); } } }), !configured)),
+    row('Guardado automático', 'Además de Ctrl+S, guarda solo en Drive cuando hay cambios (proyectos que ya están en Drive, con la sesión abierta).',
+      sel([[0, 'Desactivado'], [2, 'Cada 2 min'], [5, 'Cada 5 min'], [10, 'Cada 10 min']], settings.driveAutosave, v => { settings.driveAutosave = +v; saveSettings(); })),
+    row('Datos de Google Cloud',
+      configured ? (drive.canPick() ? 'ID de cliente, clave de API y número de proyecto cargados.' : 'Falta la clave de API o el número de proyecto (para elegir carpetas y archivos).') : 'ID de cliente, clave de API y número de proyecto.',
+      btn('Editar…', later(showDriveSetup))),
+    row('Copia en la PC', 'Descarga el proyecto como .zip (el mismo formato que en Drive).', h('button', { class: 'btn', type: 'button', onclick: exportZip, disabled: !state.project }, icon('zip'), 'Descargar .zip')),
   );
-  modal({ title: 'Ajustes', tag: 'CONFIGURACIÓN', body });
+  modal({ title: 'Ajustes', tag: 'CONFIGURACIÓN', body, onOpen: (ctx) => { sctx = ctx; } });
 }
 
 function showHelp() {
@@ -1338,7 +1914,7 @@ function showHelp() {
   const body = h('div', {},
     h('div', { class: 'help-section' }, 'ATAJOS DE TECLADO'),
     h('div', { class: 'help-grid' },
-      row('Compilar', k('Ctrl', 'S')), row('Compilar (alternativo)', k('Ctrl', 'Enter')),
+      row('Guardar en Drive y compilar', k('Ctrl', 'S')), row('Solo compilar', k('Ctrl', 'Enter')),
       row('Negrita', k('Ctrl', 'B')), row('Cursiva / énfasis', k('Ctrl', 'I')),
       row('Comentar líneas', k('Ctrl', '/')), row('Buscar / reemplazar', k('Ctrl', 'F')),
       row('Autocompletar', k('Ctrl', 'Espacio')), row('Expandir fragmento', h('span', {}, h('code', {}, 'fig'), ' + ', h('kbd', {}, 'Tab'))),
@@ -1348,13 +1924,14 @@ function showHelp() {
     h('div', { class: 'help-section' }, 'FRAGMENTOS (escribí el nombre y presioná Tab)'),
     h('p', { class: 'help-p' }, ...['fig', 'tab', 'eq', 'ali', 'item', 'enum', 'sec', 'sub', 'code', 'plot'].flatMap((s, i) => [i ? ' ' : '', h('code', {}, s)]), ' — figura, tabla, ecuación, ecuaciones alineadas, listas, sección, subsección, código y gráfico pgfplots.'),
     h('div', { class: 'help-section' }, 'CÓMO FUNCIONA'),
-    h('p', { class: 'help-p' }, 'Los proyectos se guardan automáticamente en este navegador (IndexedDB). Para respaldarlos o pasarlos a otra computadora usá ', h('b', {}, 'Proyecto → Exportar (.zip)'), '. El .zip también se puede subir a Overleaf o compilar con TeX Live local.'),
+    h('p', { class: 'help-p' }, 'Los proyectos se guardan en tu ', h('b', {}, 'Google Drive'), ', en la carpeta que elijas (por ejemplo Mi unidad › UTN), como un archivo ', h('b', {}, 'Nombre.zip'), '. La primera vez que guardás se crea el .zip; después, cada ', h('kbd', {}, 'Ctrl'), '+', h('kbd', {}, 'S'), ' o el botón ', h('b', {}, 'Guardar'), ' lo reescribe. El botón ', h('b', {}, 'Abrir'), ' lista los proyectos de esa carpeta.'),
+    h('p', { class: 'help-p' }, 'AeroTeX no guarda proyectos en el navegador: lo que no guardes en Drive se pierde al cerrar la pestaña (el navegador te avisa). El punto ámbar en ', h('b', {}, 'Guardar'), ' indica cambios sin guardar. Dentro del .zip va un índice ', h('code', {}, 'aerotex.json'), ' con el archivo principal y una huella de cada archivo; el .zip también se puede subir a Overleaf o compilar con TeX Live en una PC.'),
     h('p', { class: 'help-p' }, 'Al compilar, los archivos se envían a un servidor TeX Live público y gratuito (', h('b', {}, 'YtoTech'), '; respaldo: ', h('b', {}, 'TeXLive.net'), '). No hay límites de palabras ni de tiempo de la cuenta: solo un límite de frecuencia de algunas solicitudes por segundo.'),
     h('p', { class: 'help-p' }, 'Hacé ', h('b', {}, 'doble clic sobre el texto del PDF'), ' para saltar a esa parte del código. Pegá capturas de pantalla con ', h('kbd', {}, 'Ctrl'), '+', h('kbd', {}, 'V'), ' dentro del editor: se guardan en el proyecto y se inserta la figura.'),
     h('div', { class: 'help-section' }, 'ERRORES FRECUENTES'),
     h('p', { class: 'help-p' }, 'Cada error de la lista muestra el archivo y la línea (clic para ir) y una explicación en castellano. Corregí siempre el ', h('b', {}, 'primer'), ' error: los siguientes suelen ser consecuencia de ese.'),
   );
-  modal({ title: 'Ayuda', tag: 'AEROTEX v1.0', body, wide: true });
+  modal({ title: 'Ayuda', tag: 'AEROTEX v1.1', body, wide: true });
 }
 
 main().catch((err) => {

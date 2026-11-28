@@ -76,6 +76,8 @@
       <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.3-4.6L4 8.5M4 4v4.5h4.5M4 13a8 8 0 0 0 14.3 4.6L20 15.5M20 20v-4.5h-4.5"/></symbol>
       <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 4 2.4 5 5.4.6-4 3.7 1.1 5.4L12 16l-4.9 2.7 1.1-5.4-4-3.7 5.4-.6z"/></symbol>
       <symbol id="i-zip" viewBox="0 0 24 24"><path d="M14 3H6.5A1.5 1.5 0 0 0 5 4.5v15A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5V8z"/><path d="M14 3v5h5M10 4v2M10 8v2M10 12v2M9 16h2v2.5H9z"/></symbol>
+      <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7 18.5h10.5a4 4 0 0 0 .6-7.95A6 6 0 0 0 6.6 9.1 4.7 4.7 0 0 0 7 18.5z"/><path d="M12 16.5v-6M9.5 13 12 10.5l2.5 2.5"/></symbol>
+      <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/></symbol>
       <symbol id="i-words" viewBox="0 0 24 24"><path d="M4 6.5h16M4 11h16M4 15.5h10M4 20h7"/></symbol>
     </defs>
   </svg>
@@ -98,6 +100,11 @@
       <svg class="i caret"><use href="#i-caret"/></svg>
     </button>
 
+    <div class="drive-group">
+      <button id="btn-open" class="tb-btn" title="Abrir un proyecto desde Google Drive"><svg class="i"><use href="#i-folder-open"/></svg><span class="txt">Abrir</span></button>
+      <button id="btn-save" class="tb-btn save idle" title="Guardar en Google Drive (Ctrl+S)" disabled><svg class="i"><use href="#i-cloud"/></svg><span class="txt">Guardar</span><span class="save-dot"></span></button>
+    </div>
+
     <div class="spacer"></div>
 
     <div class="seg" id="view-modes" role="group" aria-label="Vista">
@@ -112,11 +119,11 @@
         <span class="engine-server" id="server-label">YtoTech</span>
         <svg class="i caret"><use href="#i-caret"/></svg>
       </button>
-      <button id="btn-compile" class="compile-btn" title="Compilar (Ctrl+S / Ctrl+Enter)">
+      <button id="btn-compile" class="compile-btn" title="Compilar (Ctrl+Enter; Ctrl+S guarda y compila)">
         <svg class="i icon-play"><use href="#i-play"/></svg>
         <svg class="i icon-stop"><use href="#i-stop"/></svg>
         <span class="txt">Compilar</span>
-        <span class="kbd">Ctrl S</span>
+        <span class="kbd">Ctrl ⏎</span>
       </button>
       <label class="auto-toggle" title="Recompilar automáticamente al dejar de escribir">
         <input type="checkbox" id="chk-auto">
@@ -243,7 +250,7 @@
         <div id="pdf-empty" class="empty-state">
           <div class="empty-inner">
             <svg class="i big"><use href="#i-layout-pdf"/></svg>
-            <p>Presioná <b>Compilar</b> (<kbd>Ctrl</kbd>+<kbd>S</kbd>) para generar el PDF.</p>
+            <p>Presioná <b>Compilar</b> (<kbd>Ctrl</kbd>+<kbd>Enter</kbd>) para generar el PDF.</p>
           </div>
         </div>
         <div id="compile-overlay" class="compile-overlay" hidden>
@@ -262,7 +269,7 @@
     <span class="spacer"></span>
     <span class="st-item" id="st-cursor">Ln –, Col –</span>
     <button class="st-item st-btn" id="st-words" title="Conteo de palabras del documento">– palabras</button>
-    <span class="st-item" id="st-saved">guardado</span>
+    <span class="st-item" id="st-saved">—</span>
     <span class="st-item" id="st-compiled">—</span>
   </footer>
 
