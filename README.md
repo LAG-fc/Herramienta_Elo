@@ -48,6 +48,49 @@ sola vez, los datos de acceso de la página en Google Cloud (unos 10 minutos) y 
 | Subir imágenes | Botón ⬆ del panel ARCHIVOS o arrastrar los archivos al panel |
 | Conteo de palabras | Barra de estado (abajo) → «N palabras» |
 | Descargar el PDF | Botón ⤓ de la barra superior |
+| Pasar texto de Word, Google Docs o Excel a LaTeX | Botón **A LaTeX** (ver abajo) |
+
+### Transformador a LaTeX
+
+Botón **A LaTeX** de la barra superior (o la dirección `…/Herramienta_Elo/#transformador`).
+
+**Pestaña «Texto».** Copiá en Word, Google Docs, Excel, Hojas de cálculo de Google, LibreOffice o una página web y
+pegá con <kbd>Ctrl</kbd>+<kbd>V</kbd>. A la derecha aparece el código LaTeX, **con el mismo formato**:
+
+| En el original | En LaTeX |
+|---|---|
+| Títulos (estilos *Título 1, 2, 3*) | `\section`, `\subsection`, `\subsubsection` (se quita la numeración escrita a mano: LaTeX numera solo) |
+| Negrita, cursiva, subrayado, tachado, superíndice, subíndice | `\textbf`, `\emph`, `\underline`, `\sout`, `\textsuperscript`, `\textsubscript` |
+| Viñetas y listas numeradas (también anidadas, y con letras a), b)…) | `itemize`, `enumerate` |
+| Tablas, con celdas combinadas | `table` + `tabular` (estilo `booktabs` o con bordes), `\multicolumn`, `\multirow`; columnas de texto largo con `tabularx` |
+| Ecuaciones del editor de Word y fórmulas de páginas web (MathML) | `equation` / `$…$` |
+| Notas al pie, enlaces, imágenes | `\footnote`, `\href`, `figure` |
+| Caracteres especiales (% & # _ $ ° ≤ α …) | escapados para que compilen |
+
+También podés **escribir** texto plano o Markdown (`# Título`, `- viñeta`, `1. lista`, `**negrita**`,
+`| tabla |`, `$ecuación$`). Debajo de la entrada se elige el nivel del título más alto, el estilo de las tablas
+y si las ecuaciones van numeradas.
+
+**Pestaña «Imagen de tabla».** Pegá una captura de pantalla de una tabla (o elegí una imagen o una foto). El
+texto se reconoce **en tu navegador** (no se envía a ningún servidor) y se arma la tabla, incluidas las celdas
+combinadas cuando la tabla tiene líneas. Las celdas dudosas quedan en ámbar: hacé clic para corregirlas antes de
+insertar. Escribí el título en el campo **Título**.
+
+> Consejos para la imagen: usá una captura nítida (no una foto torcida), con la tabla sola y el texto a tamaño
+> normal. Los subíndices, las letras griegas y los símbolos como ² o ° suelen necesitar una corrección a mano
+> (por ejemplo, escribí `$C_L$` en la celda).
+
+**Qué hacer con el resultado:**
+
+* **Insertar en el documento**: lo pone en el archivo abierto, donde estaba el cursor, y agrega al preámbulo los
+  paquetes que falten (se muestran en verde si tu proyecto ya los tiene y en ámbar si faltan).
+* **Guardar como archivo…**: crea un `.tex` nuevo (por ejemplo `secciones/transformado.tex`) y, si querés, agrega
+  `\input{…}` donde estaba el cursor.
+* **Copiar** o **descargar .tex**: para usarlo en otro lado (Overleaf, TeXstudio…). Sin un proyecto abierto solo
+  están estas dos opciones.
+
+El código de la derecha se puede editar antes de insertarlo. Lo pegado vive solo mientras la página está abierta:
+no se guarda en el navegador.
 
 ### Plantillas incluidas
 
@@ -112,11 +155,14 @@ assets/js/               ← código: app.js (principal), editor.js, pdfview.js,
                            logparser.js (errores), latex-tools.js (esquema, conteo),
                            drive.js (Google Drive), project-zip.js (formato del .zip),
                            drive-config.js (datos públicos de Google Cloud, opcional),
-                           legacy.js (recupera proyectos de la versión anterior)
+                           legacy.js (recupera proyectos de la versión anterior),
+                           transformer.js (sección Transformador a LaTeX), to-latex.js y
+                           math-convert.js (texto con formato y ecuaciones → LaTeX),
+                           table-ocr.js (imagen de tabla → celdas)
 docs/GOOGLE-DRIVE.md     ← guía para conectar Google Drive
 templates/               ← plantillas (también se pueden usar fuera de AeroTeX)
   templates.json         ← catálogo de plantillas
-vendor/                  ← librerías incluidas: Ace (editor), PDF.js (visor), JSZip, fuentes
+vendor/                  ← librerías incluidas: Ace (editor), PDF.js (visor), JSZip, Tesseract (OCR), fuentes
 ```
 
 ### Agregar una plantilla propia
@@ -129,6 +175,7 @@ vendor/                  ← librerías incluidas: Ace (editor), PDF.js (visor),
 ## Créditos y licencias
 
 * [Ace](https://ace.c9.io/) (BSD), [PDF.js](https://mozilla.github.io/pdf.js/) (Apache 2.0),
-  [JSZip](https://stuk.github.io/jszip/) (MIT), fuentes JetBrains Mono e IBM Plex Sans (OFL).
+  [JSZip](https://stuk.github.io/jszip/) (MIT), [Tesseract.js](https://github.com/naptha/tesseract.js)
+  y su modelo en castellano (Apache 2.0), fuentes JetBrains Mono e IBM Plex Sans (OFL).
   Sus licencias están en `vendor/`.
 * Compilación: [latex-on-http / YtoTech](https://github.com/YtoTech/latex-on-http) y [TeXLive.net](https://texlive.net).

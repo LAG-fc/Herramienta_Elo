@@ -16,6 +16,7 @@ import { buildProjectZip, readProjectZip, normalizePath, guessCompiler, mimeFor,
 import * as drive from './drive.js';
 import { DRIVE_CONFIG } from './drive-config.js';
 import { legacyProjects, legacyLoad, legacyDeleteAll } from './legacy.js';
+import { initTransformer, openTransformer, closeTransformer, transformerOpen, setTheme as setTransformerTheme, projectChanged as transformerProjectChanged } from './transformer.js';
 
 const $ = (sel) => document.querySelector(sel);
 
@@ -29,6 +30,7 @@ const DEFAULTS = {
   // carpeta elegida {id, name, account}, último archivo abierto {id, name, account}
   drive: { clientId: '', apiKey: '', appId: '', account: '' },
   driveFolder: null, lastDriveFile: null, driveAutosave: 0,
+  transformer: null, // opciones del Transformador a LaTeX
 };
 const settings = loadSettings();
 function loadSettings() {
@@ -100,6 +102,7 @@ async function main() {
   initLogDrawer();
   initPdfToolbar();
   initShortcuts();
+  initTransformerSection();
   updateEngineLabels();
   applyDriveConfig();
   updateSaveUi();
@@ -111,6 +114,8 @@ async function main() {
   });
   setInterval(autoSaveTick, 20000);
 
+  // Enlace directo a la sección: …/#transformador
+  if (location.hash === '#transformador') { openTransformer(); return; }
   await showStartDialog();
 }
 
@@ -118,6 +123,7 @@ async function main() {
 function applyTheme() {
   document.documentElement.dataset.theme = settings.theme;
   if (editor) editor.setTheme(settings.theme === 'dark');
+  setTransformerTheme(settings.theme === 'dark');
 }
 
 function initLayout() {
@@ -197,6 +203,7 @@ function initTopbar() {
   $('#btn-theme').addEventListener('click', () => { settings.theme = settings.theme === 'dark' ? 'light' : 'dark'; saveSettings(); applyTheme(); });
   $('#btn-settings').addEventListener('click', showSettings);
   $('#btn-help').addEventListener('click', showHelp);
+  $('#btn-transform').addEventListener('click', () => transformerOpen() ? closeTransformer() : openTransformer());
   $('#st-words').addEventListener('click', showWordCount);
   $('#btn-wordcount').addEventListener('click', showWordCount);
 }
@@ -312,6 +319,7 @@ function loadProject(data, { dirty = false } = {}) {
   renderTree();
   refreshOutline();
   refreshWordCount();
+  transformerProjectChanged();
   // Primera compilación automática para ver el PDF de inmediato
   if (state.files.has(p.main)) compile();
 }
@@ -1390,6 +1398,7 @@ function openFile(path) {
   renderTree();
   highlightOutline(null);
   persistProjectSoon();
+  transformerProjectChanged();
 }
 
 function showAsset(f) {
@@ -1851,8 +1860,122 @@ function initShortcuts() {
       e.preventDefault(); showHelp();
     } else if (mod && e.shiftKey && (e.key === 'E' || e.key === 'e')) {
       e.preventDefault(); toggleSidebar();
+    } else if (e.key === 'Escape' && transformerOpen() && !document.querySelector('.modal-backdrop') && !(e.target.closest && e.target.closest('.ace_search'))) {
+      e.preventDefault(); closeTransformer();
     }
   });
+  window.addEventListener('hashchange', () => {
+    if (location.hash === '#transformador') openTransformer(); else if (transformerOpen()) closeTransformer();
+  });
+}
+
+// ================================================================== Transformador a LaTeX
+function initTransformerSection() {
+  initTransformer({
+    getOptions: () => settings.transformer,
+    setOptions: (o) => { settings.transformer = o; saveSettings(); },
+    isDark: () => settings.theme === 'dark',
+    hasProject: () => !!state.project,
+    projectTexts: () => { syncEditors(); return [...state.files.values()].filter(f => f.kind === 'text' && /\.(tex|sty|cls|ltx)$/i.test(f.path)).map(f => f.content || ''); },
+    activeFile: () => { const f = state.project && state.active && state.files.get(state.active); return f && f.kind === 'text' && /\.tex$/i.test(f.path) ? f.path : null; },
+    insertText: insertAtCursor,
+    addPreamble,
+    addTextFile,
+    addBinaryFile,
+    uniquePath,
+    normalizePath,
+    fileExists: (p) => state.files.has(p),
+    hasDir: (d) => [...state.files.keys()].some(k => k.startsWith(d + '/')),
+    onToggle: (open) => {
+      $('#btn-transform').classList.toggle('active', open);
+      if (!open) requestAnimationFrame(() => { editor.resize(); if (state.active && state.files.get(state.active)?.kind === 'text') editor.focus(); });
+    },
+  });
+}
+
+/**
+ * Inserta un bloque en el archivo activo, donde está el cursor, en líneas propias.
+ * Si el cursor está en el preámbulo o después de \end{document}, ofrece insertarlo antes de \end{document}.
+ * Devuelve {path, line} o null si se canceló.
+ */
+async function insertAtCursor(text) {
+  const path = state.active;
+  const f = path && state.files.get(path);
+  if (!f || f.kind !== 'text' || editor.path !== path) return null;
+  const ed = editor.ace;
+  const doc = ed.session.doc;
+  let pos = ed.getCursorPosition();
+  const lines = doc.getAllLines();
+  const begin = lines.findIndex(l => /^\s*\\begin\{document\}/.test(l));
+  const end = lines.findIndex(l => /^\s*\\end\{document\}/.test(l));
+  if ((begin >= 0 && pos.row <= begin) || (end >= 0 && pos.row >= end)) {
+    if (end < 0) { toast('El cursor está en el preámbulo: movelo dentro del documento (después de \\begin{document}).', { type: 'warn', timeout: 6000 }); return null; }
+    const where = begin >= 0 && pos.row <= begin ? 'en el preámbulo (antes de \\begin{document})' : 'después de \\end{document}';
+    const ok = await confirmDialog('Insertar en el documento', `El cursor está ${where}: ahí el texto no aparece en el PDF. ¿Insertarlo al final del documento, justo antes de \\end{document}?`, { okLabel: 'Insertar al final' });
+    if (!ok) return null;
+    pos = { row: end, column: 0 };
+  }
+  const line = doc.getLine(pos.row);
+  if (!line.slice(0, pos.column).trim()) pos = { row: pos.row, column: 0 };
+  const before = line.slice(0, pos.column), after = line.slice(pos.column);
+  let pre = '';
+  if (before.trim()) pre = '\n\n';
+  else if (pos.row > 0 && doc.getLine(pos.row - 1).trim()) pre = '\n';
+  const post = after.trim() ? '\n' : '';
+  const block = pre + text.replace(/\n*$/, '\n') + post;
+  const endPos = ed.session.insert(pos, block);
+  ed.selection.moveTo(endPos.row, endPos.column);
+  const first = pos.row + (pre.match(/\n/g) || []).length + 1;
+  ed.scrollToLine(first - 1, true, false, () => {});
+  return { path, line: first };
+}
+
+/** Agrega líneas al preámbulo (antes de \begin{document}). Devuelve el archivo modificado. */
+function addPreamble(lines) {
+  if (!state.project || !lines.length) return null;
+  syncEditors();
+  const has = (f) => f && f.kind === 'text' && /^[ \t]*\\begin\{document\}/m.test(f.content || '');
+  let target = state.files.get(state.project.main);
+  if (!has(target)) target = [...state.files.values()].find(has);
+  if (!target) return null;
+  const block = '% Paquetes agregados por el Transformador a LaTeX\n' + lines.join('\n') + '\n';
+  const session = editor.sessions.get(target.path);
+  if (session) {
+    const row = session.doc.getAllLines().findIndex(l => /^\s*\\begin\{document\}/.test(l));
+    session.insert({ row, column: 0 }, block);
+    if (editor.path !== target.path) { target.content = session.getValue(); target.size = target.content.length; markDirty(target.path); renderTabs(); }
+  } else {
+    const idx = target.content.search(/^[ \t]*\\begin\{document\}/m);
+    target.content = target.content.slice(0, idx) + block + target.content.slice(idx);
+    target.size = target.content.length;
+    markDirty(target.path);
+    renderTabs();
+  }
+  refreshOutlineSoon();
+  return target.path;
+}
+
+function addTextFile(path, content) {
+  state.files.set(path, { path, kind: 'text', content, size: content.length });
+  const dir = dirname(path);
+  if (dir && state.files.has(dir + '/')) state.files.delete(dir + '/');
+  markDirty(path);
+  expandTo(path);
+  openFile(path);
+  renderTree();
+  persistProject();
+  return path;
+}
+
+function addBinaryFile(path, blob) {
+  path = uniquePath(normalizePath(path));
+  state.files.set(path, { path, kind: 'binary', content: blob, size: blob.size });
+  const dir = dirname(path);
+  if (dir && state.files.has(dir + '/')) state.files.delete(dir + '/');
+  markDirty(path);
+  expandTo(path);
+  renderTree();
+  return path;
 }
 
 // ================================================================== Ajustes y ayuda
@@ -1928,10 +2051,13 @@ function showHelp() {
     h('p', { class: 'help-p' }, 'AeroTeX no guarda proyectos en el navegador: lo que no guardes en Drive se pierde al cerrar la pestaña (el navegador te avisa). El punto ámbar en ', h('b', {}, 'Guardar'), ' indica cambios sin guardar. Dentro del .zip va un índice ', h('code', {}, 'aerotex.json'), ' con el archivo principal y una huella de cada archivo; el .zip también se puede subir a Overleaf o compilar con TeX Live en una PC.'),
     h('p', { class: 'help-p' }, 'Al compilar, los archivos se envían a un servidor TeX Live público y gratuito (', h('b', {}, 'YtoTech'), '; respaldo: ', h('b', {}, 'TeXLive.net'), '). No hay límites de palabras ni de tiempo de la cuenta: solo un límite de frecuencia de algunas solicitudes por segundo.'),
     h('p', { class: 'help-p' }, 'Hacé ', h('b', {}, 'doble clic sobre el texto del PDF'), ' para saltar a esa parte del código. Pegá capturas de pantalla con ', h('kbd', {}, 'Ctrl'), '+', h('kbd', {}, 'V'), ' dentro del editor: se guardan en el proyecto y se inserta la figura.'),
+    h('div', { class: 'help-section' }, 'TRANSFORMADOR A LATEX'),
+    h('p', { class: 'help-p' }, 'Botón ', h('b', {}, 'A LaTeX'), ' (arriba): pegá con ', h('kbd', {}, 'Ctrl'), '+', h('kbd', {}, 'V'), ' lo que copiaste de Word, Google Docs, Excel, Hojas de cálculo o una página web y obtené el código LaTeX con el mismo formato: títulos, negrita y cursiva, listas, tablas con celdas combinadas, ecuaciones de Word, notas al pie y enlaces. También acepta texto plano o Markdown.'),
+    h('p', { class: 'help-p' }, 'En la pestaña ', h('b', {}, 'Imagen de tabla'), ' pegá una captura de una tabla: el texto se reconoce en tu navegador y se arma la tabla, que podés corregir celda por celda. ', h('b', {}, 'Insertar en el documento'), ' lo pone donde estaba el cursor y agrega al preámbulo los paquetes que falten.'),
     h('div', { class: 'help-section' }, 'ERRORES FRECUENTES'),
     h('p', { class: 'help-p' }, 'Cada error de la lista muestra el archivo y la línea (clic para ir) y una explicación en castellano. Corregí siempre el ', h('b', {}, 'primer'), ' error: los siguientes suelen ser consecuencia de ese.'),
   );
-  modal({ title: 'Ayuda', tag: 'AEROTEX v1.1', body, wide: true });
+  modal({ title: 'Ayuda', tag: 'AEROTEX v1.2', body, wide: true });
 }
 
 main().catch((err) => {
