@@ -1,0 +1,53 @@
+% =====================================================================
+%  INFORME TÉCNICO — UTN Facultad Regional Haedo
+%  Archivo principal. Compilador recomendado: pdfLaTeX (también XeLaTeX
+%  y LuaLaTeX). Bibliografía con biblatex + biber.
+%
+%  Estructura del proyecto:
+%    config/datos.tex       -> título, materia, docentes, integrantes
+%    config/preambulo.tex   -> paquetes, estilo, comandos propios
+%    secciones/*.tex        -> contenido del informe (uno por sección)
+%    figuras/               -> imágenes (png, jpg, pdf)
+%    codigo/                -> scripts incluidos en los anexos
+%    referencias.bib        -> bibliografía
+% =====================================================================
+\documentclass[11pt, a4paper, oneside]{article}
+
+\input{config/preambulo}
+\input{config/datos}
+
+\begin{document}
+
+% ---------------------------------------------------------------- Carátula
+\portada
+
+% ------------------------------------------------- Resumen y revisiones
+\pagenumbering{roman}
+\input{secciones/00-resumen}
+
+% --------------------------------------------------------------- Índices
+\tableofcontents
+\listoffigures
+\listoftables
+\clearpage
+
+% ----------------------------------------------------------- Nomenclatura
+\input{secciones/nomenclatura}
+
+% ---------------------------------------------------------------- Cuerpo
+\pagenumbering{arabic}
+\input{secciones/01-introduccion}
+\input{secciones/02-marco-teorico}
+\input{secciones/03-desarrollo}
+\input{secciones/04-resultados}
+\input{secciones/05-conclusiones}
+
+% ------------------------------------------------------------ Referencias
+\printbibliography[heading=bibintoc, title={Referencias}]
+
+% ---------------------------------------------------------------- Anexos
+\clearpage
+\appendix
+\input{secciones/anexos}
+
+\end{document}

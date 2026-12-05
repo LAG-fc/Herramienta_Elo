@@ -1,0 +1,276 @@
+% =====================================================================
+%  PREÁMBULO — paquetes, estilo y comandos propios.
+%  No hace falta tocar este archivo para un informe normal: los datos
+%  van en config/datos.tex.
+% =====================================================================
+
+% ----------------------------------------------------------- Codificación
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[T1]{fontenc}
+  \usepackage{lmodern}
+\else
+  \usepackage{fontspec}            % XeLaTeX / LuaLaTeX: Latin Modern OpenType
+\fi
+\usepackage[spanish, es-tabla, es-noshorthands]{babel}
+\usepackage{microtype}
+
+% ---------------------------------------------------------------- Página
+\usepackage[a4paper, top=2.5cm, bottom=2.5cm, left=2.5cm, right=2.5cm,
+            headheight=15pt, footskip=1.2cm]{geometry}
+\usepackage{setspace}
+\onehalfspacing
+\setlength{\parskip}{0.45em}
+\setlength{\parindent}{0pt}
+
+% --------------------------------------------------------------- Colores
+\usepackage[table]{xcolor}
+\definecolor{acento}{HTML}{0B4F8A}     % azul institucional (cambialo a gusto)
+\definecolor{naranja}{HTML}{C2410C}
+\definecolor{rojo}{HTML}{B91C1C}
+\definecolor{verde}{HTML}{15803D}
+\definecolor{gris}{HTML}{5B6470}
+\definecolor{grisclaro}{HTML}{D5DAE1}
+\definecolor{fondo}{HTML}{F5F7FA}
+
+% ------------------------------------------------------------ Matemática
+\usepackage{amsmath, amssymb, mathtools, bm}
+\usepackage{siunitx}
+\sisetup{
+  output-decimal-marker = {,},       % coma decimal (norma IRAM / castellano)
+  group-separator       = {\,},
+  group-minimum-digits  = 4,
+  exponent-product      = \cdot,
+  per-mode              = symbol,    % m/s en lugar de m s^-1
+  range-phrase          = { a },
+  list-pair-separator   = { y },
+  list-final-separator  = { y },
+  uncertainty-mode      = separate,
+}
+% Unidades usuales en aeronáutica que no son SI
+\DeclareSIUnit\knot{kt}
+\DeclareSIUnit\ft{ft}
+\DeclareSIUnit\nmi{NM}
+\DeclareSIUnit\lbf{lbf}
+\DeclareSIUnit\kgf{kgf}
+\DeclareSIUnit\rpm{rpm}
+\DeclareSIUnit\atm{atm}
+
+\newcommand{\dif}{\mathop{}\!\mathrm{d}}          % diferencial: \dif x
+\newcommand{\vect}[1]{\bm{#1}}                    % vector en negrita
+\newcommand{\Rey}{\mathit{Re}}                    % número de Reynolds
+\newcommand{\Mach}{\mathit{M}}                    % número de Mach
+\newcommand{\resultado}[1]{%                      % resultado recuadrado
+  \fcolorbox{acento}{acento!6}{$\displaystyle #1$}}
+
+% --------------------------------------------- Figuras, tablas y código
+\usepackage{graphicx}
+\graphicspath{{figuras/}}
+\usepackage{float}
+\usepackage[font=small, labelfont={bf,sf}, labelsep=period]{caption}
+\usepackage{subcaption}
+\usepackage{booktabs, multirow, tabularx, array, longtable}
+\renewcommand{\arraystretch}{1.15}
+
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta, calc, positioning, patterns, decorations.markings}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18,
+  every axis/.append style={grid=both, grid style={line width=.2pt, draw=gray!30},
+                            major grid style={line width=.3pt, draw=gray!50},
+                            tick label style={font=\small}, label style={font=\small},
+                            legend style={font=\footnotesize, draw=none, fill=white, fill opacity=0.85}},
+  /pgf/number format/use comma,
+  /pgf/number format/1000 sep={\,},
+}
+
+\usepackage{listings}
+\lstdefinestyle{codigo}{
+  basicstyle=\ttfamily\footnotesize,
+  keywordstyle=\color{acento}\bfseries,
+  commentstyle=\color{gris}\itshape,
+  stringstyle=\color{naranja},
+  numbers=left, numberstyle=\tiny\color{gris}, numbersep=8pt,
+  frame=lines, rulecolor=\color{grisclaro}, backgroundcolor=\color{fondo},
+  breaklines=true, showstringspaces=false, tabsize=4, captionpos=t,
+  xleftmargin=1.5em, framexleftmargin=1.5em,
+  literate={á}{{\'a}}1 {é}{{\'e}}1 {í}{{\'i}}1 {ó}{{\'o}}1 {ú}{{\'u}}1
+           {Á}{{\'A}}1 {É}{{\'E}}1 {Í}{{\'I}}1 {Ó}{{\'O}}1 {Ú}{{\'U}}1
+           {ñ}{{\~n}}1 {Ñ}{{\~N}}1 {ü}{{\"u}}1 {°}{{\textdegree}}1
+           {¿}{{?`}}1 {¡}{{!`}}1,
+}
+\lstset{style=codigo}
+\AtBeginDocument{%
+  \renewcommand{\lstlistingname}{Código}%
+  \renewcommand{\lstlistlistingname}{Índice de códigos}}
+
+\usepackage{tcolorbox}
+\tcbuselibrary{skins, breakable}
+\newtcolorbox{recuadro}[1][Datos]{enhanced, breakable,
+  colback=acento!4, colframe=acento, boxrule=0.6pt, arc=1.5pt,
+  left=6pt, right=6pt, top=4pt, bottom=4pt,
+  fonttitle=\sffamily\bfseries\small, title={#1}}
+\newtcolorbox{nota}[1][Nota]{enhanced, breakable,
+  colback=naranja!5, colframe=naranja!80!black, boxrule=0.6pt, arc=1.5pt,
+  left=6pt, right=6pt, top=4pt, bottom=4pt,
+  fonttitle=\sffamily\bfseries\small, title={#1}}
+
+\usepackage{enumitem}
+\setlist{itemsep=0.15em, topsep=0.3em}
+
+% ---------------------------------------------------- Títulos y páginas
+\usepackage{titlesec}
+\titleformat{\section}
+  {\sffamily\Large\bfseries\color{acento}}{\thesection}{0.8em}{}
+  [\vspace{-0.6ex}{\color{grisclaro}\titlerule[0.8pt]}]
+\titleformat{\subsection}
+  {\sffamily\large\bfseries}{\color{acento}\thesubsection}{0.8em}{}
+\titleformat{\subsubsection}
+  {\sffamily\normalsize\bfseries}{\color{acento}\thesubsubsection}{0.8em}{}
+\titlespacing*{\section}{0pt}{1.6em}{0.9em}
+\titlespacing*{\subsection}{0pt}{1.2em}{0.5em}
+
+\usepackage{lastpage}
+\usepackage{fancyhdr}
+\fancypagestyle{informe}{%
+  \fancyhf{}%
+  \fancyhead[L]{\small\sffamily\color{gris}\Asignatura}%
+  \fancyhead[R]{\small\sffamily\color{gris}\TipoDocumento}%
+  \fancyfoot[L]{\small\sffamily\color{gris}\TituloCorto\ --- Rev.~\Revision}%
+  \fancyfoot[R]{\small\sffamily Página \thepage}%
+  \renewcommand{\headrulewidth}{0.4pt}%
+  \renewcommand{\footrulewidth}{0.4pt}}
+\makeatletter\let\ps@plain\ps@informe\makeatother  % páginas de índice con el mismo estilo
+\pagestyle{informe}
+
+% ------------------------------------------------- Bibliografía y enlaces
+\usepackage[autostyle]{csquotes}
+\usepackage[backend=biber, style=ieee]{biblatex}
+\addbibresource{referencias.bib}
+
+\usepackage{hyperref}
+\hypersetup{colorlinks=true, linkcolor=acento, citecolor=acento, urlcolor=naranja}
+\usepackage[spanish, noabbrev]{cleveref}
+\crefname{figure}{figura}{figuras}       \Crefname{figure}{Figura}{Figuras}
+\crefname{table}{tabla}{tablas}          \Crefname{table}{Tabla}{Tablas}
+\crefname{equation}{ecuación}{ecuaciones}\Crefname{equation}{Ecuación}{Ecuaciones}
+\crefname{section}{sección}{secciones}   \Crefname{section}{Sección}{Secciones}
+\crefname{appendix}{anexo}{anexos}       \Crefname{appendix}{Anexo}{Anexos}
+\crefname{lstlisting}{código}{códigos}   \Crefname{lstlisting}{Código}{Códigos}
+
+% ======================================================================
+%  DATOS (valores por defecto; se reemplazan en config/datos.tex)
+% ======================================================================
+\newcommand{\Universidad}{}   \newcommand{\Facultad}{}   \newcommand{\Departamento}{}
+\newcommand{\Asignatura}{}    \newcommand{\Curso}{}      \newcommand{\CicloLectivo}{}
+\newcommand{\TipoDocumento}{} \newcommand{\Titulo}{}     \newcommand{\Subtitulo}{}
+\newcommand{\TituloCorto}{}   \newcommand{\FechaEntrega}{\today}
+\newcommand{\Revision}{A}
+\newcommand{\Docentes}{}      \newcommand{\Integrantes}{}
+\newcommand{\AutoresPDF}{}    \newcommand{\Revisiones}{}
+\newif\ifMostrarCorreccion
+\newif\ifMostrarRevisiones
+
+\AtBeginDocument{%
+  \hypersetup{pdftitle={\Titulo}, pdfauthor={\AutoresPDF},
+              pdfsubject={\Asignatura}, pdfkeywords={\TipoDocumento}}}
+
+% ======================================================================
+%  CARÁTULA
+% ======================================================================
+\newcommand{\archivologo}{}
+\newcommand{\logoUTN}{%
+  \IfFileExists{figuras/logo-utn.png}{\renewcommand{\archivologo}{figuras/logo-utn.png}}{%
+  \IfFileExists{figuras/logo-utn.jpg}{\renewcommand{\archivologo}{figuras/logo-utn.jpg}}{%
+  \IfFileExists{figuras/logo-utn.pdf}{\renewcommand{\archivologo}{figuras/logo-utn.pdf}}{}}}%
+  \ifx\archivologo\empty
+    {\color{grisclaro}\fbox{\parbox[c][2.3cm][c]{2.3cm}{\centering\sffamily\scriptsize\color{gris}
+      LOGO\\[3pt]\texttt{figuras/}\\\texttt{logo-utn.png}}}}%
+  \else
+    \includegraphics[width=2.4cm, height=2.4cm, keepaspectratio]{\archivologo}%
+  \fi}
+
+\newcommand{\portada}{%
+  \begin{titlepage}
+    \sffamily
+    \begin{minipage}[c]{2.6cm}\centering\logoUTN\end{minipage}%
+    \hfill
+    \begin{minipage}[c]{\dimexpr\textwidth-3.0cm\relax}\raggedright
+      {\LARGE\bfseries\Universidad\par}\vspace{3pt}
+      {\large\Facultad\par}\vspace{2pt}
+      {\normalsize\color{gris}\Departamento\par}
+    \end{minipage}\par
+    \vspace{8pt}{\color{acento}\rule{\textwidth}{2pt}}\par
+    \vspace*{\fill}
+    {\large\color{acento}\MakeUppercase{\TipoDocumento}\par}
+    \vspace{0.5cm}
+    {\fontsize{26}{31}\selectfont\bfseries\Titulo\par}
+    \vspace{0.4cm}
+    {\Large\color{gris}\Subtitulo\par}
+    \vspace{0.6cm}{\color{acento}\rule{4cm}{1.2pt}}\par
+    \vspace*{\fill}
+    \small
+    \begin{tabularx}{\textwidth}{@{}>{\bfseries}p{3.6cm} X@{}}
+      \toprule
+      Asignatura       & \Asignatura   \\
+      Curso            & \Curso        \\
+      Ciclo lectivo    & \CicloLectivo \\
+      Fecha de entrega & \FechaEntrega \\
+      Revisión         & \Revision     \\
+      \bottomrule
+    \end{tabularx}\par\vspace{0.5cm}
+    \begin{tabularx}{\textwidth}{@{}X l@{}}
+      \toprule
+      \textbf{Equipo docente} & \textbf{Cargo} \\ \midrule
+      \Docentes
+      \bottomrule
+    \end{tabularx}\par\vspace{0.5cm}
+    \begin{tabularx}{\textwidth}{@{}X c l@{}}
+      \toprule
+      \textbf{Integrantes} & \textbf{Legajo} & \textbf{Correo electrónico} \\ \midrule
+      \Integrantes
+      \bottomrule
+    \end{tabularx}
+    \ifMostrarCorreccion
+      \par\vspace{0.6cm}
+      \begin{tabularx}{\textwidth}{|X|X|X|X|}
+        \hline
+        \rowcolor{fondo}\scriptsize\bfseries Fecha de recepción & \scriptsize\bfseries Fecha de devolución
+          & \scriptsize\bfseries Calificación & \scriptsize\bfseries Firma docente \\ \hline
+        \rule{0pt}{1.1cm} & & & \\ \hline
+      \end{tabularx}
+    \fi
+  \end{titlepage}
+  \setcounter{page}{1}}
+
+% ======================================================================
+%  ENTORNOS DEL INFORME
+% ======================================================================
+% Resumen con palabras clave
+\newenvironment{resumen}
+  {\section*{Resumen}\addcontentsline{toc}{section}{Resumen}}
+  {}
+\newcommand{\palabrasclave}[1]{\par\medskip\noindent\textbf{\sffamily Palabras clave:} #1\par}
+
+% Tabla de revisiones
+\newcommand{\tablarevisiones}{%
+  \ifMostrarRevisiones
+    \vfill
+    {\sffamily\bfseries\color{acento}Registro de revisiones\par}\smallskip
+    {\small
+    \begin{tabularx}{\textwidth}{@{}c l X l@{}}
+      \toprule
+      \textbf{Rev.} & \textbf{Fecha} & \textbf{Descripción} & \textbf{Responsable} \\ \midrule
+      \Revisiones
+      \bottomrule
+    \end{tabularx}}
+  \fi}
+
+% Nomenclatura: \begin{nomenclatura} símbolo & descripción & unidad \\ ... \end{nomenclatura}
+\newenvironment{nomenclatura}
+  {\section*{Nomenclatura}\addcontentsline{toc}{section}{Nomenclatura}
+   \small\setlength{\LTpre}{0pt}%
+   \begin{longtable}{@{}>{$}l<{$} p{0.62\textwidth} l@{}}
+     \toprule \textbf{Símbolo} & \textbf{Descripción} & \textbf{Unidad} \\ \midrule \endhead
+     \bottomrule \endfoot}
+  {\end{longtable}\addtocounter{table}{-1}}  % longtable no debe consumir un número de tabla
