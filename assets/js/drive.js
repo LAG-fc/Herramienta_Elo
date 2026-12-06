@@ -4,13 +4,20 @@
 //  · Inicio de sesión: Google Identity Services (OAuth 2.0, flujo de token
 //    del navegador). El token vive solo en la memoria de la pestaña (≈ 1 h)
 //    y nunca se guarda en disco.
-//  · Permiso pedido: drive.file. Con él AeroTeX solo puede ver y modificar
-//    los archivos que creó o que vos elegiste en el selector de Google
-//    (Google Picker). No puede leer el resto de tu Drive.
+//  · Permisos pedidos:
+//      drive.file    → AeroTeX solo puede ver y modificar los archivos que
+//                      creó o que vos elegiste en el selector de Google
+//                      (Google Picker). No puede leer el resto de tu Drive.
+//      drive.appdata → una carpeta oculta de tu Drive, exclusiva de AeroTeX,
+//                      donde se guarda tu perfil (datos de Google Cloud y
+//                      preferencias) para no volver a cargarlos en otra
+//                      computadora. Es opcional: sin él todo funciona igual.
 //  · API: Drive REST v3 directamente con fetch.
 // =========================================================================
 
 const SCOPE = 'https://www.googleapis.com/auth/drive.file';
+const SCOPE_APPDATA = 'https://www.googleapis.com/auth/drive.appdata';
+const PROFILE_NAME = 'aerotex-perfil.json';
 const API = 'https://www.googleapis.com/drive/v3';
 const UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3';
 const GIS_SRC = 'https://accounts.google.com/gsi/client';
@@ -37,8 +44,10 @@ export class DriveError extends Error {
 }
 
 const cfg = { clientId: '', apiKey: '', appId: '', loginHint: '' };
+let wantSync = true;     // pedir también drive.appdata (se desactiva si la persona no lo otorga)
 let token = null;        // { value, expiresAt }
 let user = null;         // { email, name }
+let appdata = false;     // se otorgó el permiso de la carpeta oculta (perfil)
 let tokenClient = null;
 let tokenClientId = '';
 let pendingToken = null; // { resolve, reject } de la solicitud de token en curso
@@ -47,12 +56,16 @@ const scripts = new Map();
 // ------------------------------------------------------------------ Configuración
 export function configure(c) {
   for (const k of Object.keys(cfg)) cfg[k] = String(c[k] ?? '').trim();
-  if (cfg.clientId !== tokenClientId) { tokenClient = null; token = null; user = null; }
+  if (cfg.clientId !== tokenClientId) { tokenClient = null; token = null; user = null; appdata = false; }
+  const sync = c.sync !== false;
+  if (sync !== wantSync) { wantSync = sync; tokenClient = null; }
 }
 export const isConfigured = () => /^[\w-]+\.apps\.googleusercontent\.com$/.test(cfg.clientId);
 export const canPick = () => isConfigured() && !!cfg.apiKey && /^\d{6,}$/.test(cfg.appId);
 export const hasToken = () => !!token && token.expiresAt - Date.now() > 60_000;
 export const currentUser = () => user;
+/** true si hay sesión y Google otorgó el permiso para guardar el perfil. */
+export const canSync = () => hasToken() && appdata;
 
 function loadScript(src) {
   if (!scripts.has(src)) {
@@ -72,9 +85,12 @@ function loadScript(src) {
   return scripts.get(src);
 }
 
-/** Precarga las librerías de Google para que la ventana de inicio de sesión abra al instante. */
-export function preload() {
-  if (!isConfigured()) return;
+/**
+ * Precarga las librerías de Google para que la ventana de inicio de sesión abra
+ * al instante. Con force se carga aunque falte el ID de cliente (pantalla de entrada).
+ */
+export function preload({ force = false } = {}) {
+  if (!isConfigured() && !force) return;
   loadScript(GIS_SRC).catch(() => {});
   if (canPick()) loadScript(GAPI_SRC).catch(() => {});
 }
@@ -87,7 +103,7 @@ function getTokenClient() {
   tokenClientId = cfg.clientId;
   tokenClient = oauth2.initTokenClient({
     client_id: cfg.clientId,
-    scope: SCOPE,
+    scope: wantSync ? SCOPE + ' ' + SCOPE_APPDATA : SCOPE,
     callback: (resp) => {
       const p = pendingToken; pendingToken = null;
       if (!p) return;
@@ -98,7 +114,10 @@ function getTokenClient() {
           : 'Google no otorgó el permiso: ' + (resp.error_description || resp.error) + '.', { code: 'DENIED', reason: resp.error }));
       } else if (!oauth2.hasGrantedAllScopes(resp, SCOPE)) {
         p.reject(new DriveError('No se marcó el permiso para Google Drive. Volvé a conectar y aceptá el acceso a los archivos de AeroTeX.', { code: 'DENIED' }));
-      } else p.resolve(resp);
+      } else {
+        resp.appdata = oauth2.hasGrantedAllScopes(resp, SCOPE_APPDATA);
+        p.resolve(resp);
+      }
     },
     error_callback: (err) => {
       const p = pendingToken; pendingToken = null;
@@ -126,6 +145,7 @@ export async function signIn({ selectAccount = false } = {}) {
     client.requestAccessToken(opts);
   });
   token = { value: resp.access_token, expiresAt: Date.now() + (Number(resp.expires_in) || 3600) * 1000 };
+  appdata = !!resp.appdata;
   try {
     const a = await request('GET', `${API}/about`, { query: { fields: 'user(emailAddress,displayName)' } });
     user = { email: a.user?.emailAddress || '', name: a.user?.displayName || '' };
@@ -141,6 +161,7 @@ export function signOut() {
   }
   token = null;
   user = null;
+  appdata = false;
 }
 
 // ------------------------------------------------------------------ REST
@@ -248,6 +269,37 @@ export async function upload({ id = null, metadata, blob }) {
   return getFile(meta.id || id);
 }
 
+// ------------------------------------------------------------------ Perfil (carpeta oculta de la app)
+/**
+ * Lee el perfil de AeroTeX de la carpeta oculta (appDataFolder) de tu Drive.
+ * Devuelve { id, data } o null si todavía no existe (o no hay permiso).
+ */
+export async function readProfile() {
+  if (!canSync()) return null;
+  const r = await request('GET', `${API}/files`, {
+    query: { spaces: 'appDataFolder', q: `name = '${PROFILE_NAME}' and trashed = false`, fields: 'files(id,name,modifiedTime)', orderBy: 'modifiedTime desc', pageSize: '10' },
+  });
+  const f = (r.files || [])[0];
+  if (!f) return null;
+  let data = null;
+  try { data = JSON.parse(new TextDecoder().decode(await download(f.id))); } catch (e) { if (e instanceof DriveError) throw e; }
+  return { id: f.id, data: data && typeof data === 'object' ? data : null };
+}
+
+/** Crea (sin id) o reescribe el perfil. Devuelve el id del archivo. */
+export async function writeProfile(data, id = null) {
+  if (!canSync()) throw new DriveError('Falta el permiso de Google para guardar tu perfil.', { code: 'DENIED' });
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const create = () => upload({ metadata: { name: PROFILE_NAME, mimeType: 'application/json', parents: ['appDataFolder'] }, blob });
+  if (!id) return (await create()).id;
+  try {
+    return (await upload({ id, metadata: { name: PROFILE_NAME, mimeType: 'application/json' }, blob })).id;
+  } catch (e) {
+    if (e.code === 'NOT_FOUND') return (await create()).id;
+    throw e;
+  }
+}
+
 // ------------------------------------------------------------------ Selector de Google (Picker)
 async function loadPicker() {
   await loadScript(GAPI_SRC);
@@ -265,7 +317,7 @@ async function loadPicker() {
  * Devuelve { id, name, mimeType, parentId } o null si se cancela.
  */
 export async function pick({ kind = 'file', parentId = null, title = '' } = {}) {
-  if (!canPick()) throw new DriveError('Para usar el selector de Google falta la clave de API y el número de proyecto (Ajustes → Google Drive).', { code: 'NO_PICKER' });
+  if (!canPick()) throw new DriveError('Para usar el selector de Google falta la clave de API y el número de proyecto (botón de tu cuenta → Mi cuenta).', { code: 'NO_PICKER' });
   if (!hasToken()) await signIn();
   await loadPicker();
   const P = window.google.picker;

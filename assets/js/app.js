@@ -14,7 +14,7 @@ import { buildOutline, wordCount, ext, basename, dirname, isTextPath, IMAGE_EXTE
 import { loadCatalog, loadTemplateFiles, templateThumb } from './templates.js';
 import { buildProjectZip, readProjectZip, normalizePath, guessCompiler, mimeFor, MANIFEST } from './project-zip.js';
 import * as drive from './drive.js';
-import { DRIVE_CONFIG } from './drive-config.js';
+import { initAccount, noteSettings, showEntry, entryOpen, showAccountDialog, signInFromApp, importAccessLink, accountEmail, isRegistered, accountStrip } from './account.js';
 import { legacyProjects, legacyLoad, legacyDeleteAll } from './legacy.js';
 import { initTransformer, openTransformer, closeTransformer, transformerOpen, setTheme as setTransformerTheme, projectChanged as transformerProjectChanged } from './transformer.js';
 
@@ -31,13 +31,19 @@ const DEFAULTS = {
   drive: { clientId: '', apiKey: '', appId: '', account: '' },
   driveFolder: null, lastDriveFile: null, driveAutosave: 0,
   transformer: null, // opciones del Transformador a LaTeX
+  // Cuenta: fecha de la última edición del perfil (se compara con el guardado en Drive)
+  // y si la persona no otorgó el permiso para guardarlo en Drive.
+  profileUpdated: 0, syncOff: false,
 };
 const settings = loadSettings();
 function loadSettings() {
   try { return { ...DEFAULTS, ...JSON.parse(localStorage.getItem('aerotex.settings') || '{}') }; }
   catch (e) { return { ...DEFAULTS }; }
 }
+let leaving = false; // se está cerrando sesión (la página se recarga)
 function saveSettings() {
+  if (leaving) return;
+  noteSettings(); // si cambió algo del perfil, se copia a Google Drive
   try { localStorage.setItem('aerotex.settings', JSON.stringify(settings)); } catch (e) { /* modo privado */ }
 }
 
@@ -104,22 +110,51 @@ async function main() {
   initShortcuts();
   initTransformerSection();
   updateEngineLabels();
-  applyDriveConfig();
+  initAccount({
+    settings,
+    save: saveSettings,
+    applySettings: applyAllSettings,
+    isDirty,
+    toggleTheme,
+    showSettings,
+    leave: ({ forget }) => {
+      leaving = true;
+      if (forget) { try { localStorage.removeItem('aerotex.settings'); } catch (e) { /* nada */ } }
+      location.reload();
+    },
+  });
   updateSaveUi();
   showEditorEmpty();
   renderTree();
 
   window.addEventListener('beforeunload', (e) => {
-    if (isDirty()) { e.preventDefault(); e.returnValue = ''; }
+    if (isDirty() && !leaving) { e.preventDefault(); e.returnValue = ''; }
   });
   setInterval(autoSaveTick, 20000);
 
-  // Enlace directo a la sección: …/#transformador
+  // Enlace directo a la sección: …/#transformador (no necesita la cuenta)
   if (location.hash === '#transformador') { openTransformer(); return; }
+  // Pantalla de entrada: iniciar sesión, registrarse o entrar sin cuenta
+  await showEntry();
   await showStartDialog();
 }
 
 // ================================================================== Tema y diseño
+function toggleTheme() { settings.theme = settings.theme === 'dark' ? 'light' : 'dark'; saveSettings(); applyTheme(); }
+
+/** Vuelve a aplicar todos los ajustes (después de traer el perfil desde Drive). */
+function applyAllSettings() {
+  applyTheme();
+  editor.setFontSize(settings.fontSize);
+  editor.setWrap(settings.wrap);
+  editor.setKeyboard(settings.keyboard);
+  $('#chk-auto').checked = settings.autoCompile;
+  $('#pdf-stage').classList.toggle('invert', !!settings.pdfInvert);
+  $('#btn-pdf-dark').classList.toggle('active', !!settings.pdfInvert);
+  updateEngineLabels();
+  showPdfMode();
+}
+
 function applyTheme() {
   document.documentElement.dataset.theme = settings.theme;
   if (editor) editor.setTheme(settings.theme === 'dark');
@@ -200,7 +235,7 @@ function initTopbar() {
     toast(auto.checked ? `Compilación automática activada: se recompila ${(settings.autoDelay / 1000).toFixed(1)} s después de dejar de escribir.` : 'Compilación automática desactivada.', { type: 'info', timeout: 3000 });
   });
   $('#btn-download-pdf').addEventListener('click', downloadPdf);
-  $('#btn-theme').addEventListener('click', () => { settings.theme = settings.theme === 'dark' ? 'light' : 'dark'; saveSettings(); applyTheme(); });
+  $('#btn-theme').addEventListener('click', toggleTheme);
   $('#btn-settings').addEventListener('click', showSettings);
   $('#btn-help').addEventListener('click', showHelp);
   $('#btn-transform').addEventListener('click', () => transformerOpen() ? closeTransformer() : openTransformer());
@@ -400,6 +435,7 @@ async function showStartDialog() {
         icon('file-tex'), h('span', { class: 'n' }, p.name), h('span', { class: 'm' }, `${p.files} archivos · ${fmtDate(p.updated || Date.now())}`))),
       h('button', { class: 'btn ghost-danger', type: 'button', onclick: () => close({ action: 'legacy-delete' }) }, icon('trash'), 'Borrar las copias del navegador…'),
     ) : null,
+    accountStrip({ onEntry: () => close({ action: 'entry' }) }),
   );
   const r = await modal({
     title: 'AeroTeX', tag: 'INICIO', body, wide: true, dismissable: !!state.project,
@@ -412,6 +448,7 @@ async function showStartDialog() {
   else if (r.action === 'last') ok = await openLast();
   else if (r.action === 'new') return showTemplateGallery({ fromStart: true });
   else if (r.action === 'import') { $('#zip-input').click(); return; }
+  else if (r.action === 'entry') { await showEntry({ view: 'welcome', dismissable: true }); return showStartDialog(); }
   else if (r.action === 'legacy') ok = await openLegacy(r.id);
   else if (r.action === 'legacy-delete') {
     if (await confirmDialog('Borrar copias del navegador', `¿Borrar del navegador los ${legacy.length} proyecto(s) de la versión anterior? Los que ya guardaste en Google Drive no se tocan.`, { okLabel: 'Borrar', danger: true })) {
@@ -539,18 +576,8 @@ function showZipWarnings(list) {
 }
 
 // ================================================================== Google Drive
-function driveConfig() {
-  const d = settings.drive || {};
-  return {
-    clientId: d.clientId || DRIVE_CONFIG.clientId || '',
-    apiKey: d.apiKey || DRIVE_CONFIG.apiKey || '',
-    appId: d.appId || DRIVE_CONFIG.appId || '',
-    loginHint: d.account || '',
-  };
-}
-function applyDriveConfig() { drive.configure(driveConfig()); drive.preload(); }
+// Los datos de Google Cloud, el inicio de sesión y el perfil están en account.js
 const driveEmail = () => (drive.currentUser()?.email || '').toLowerCase();
-const GUIDE_URL = 'https://github.com/LAG-fc/Herramienta_Elo/blob/HEAD/docs/GOOGLE-DRIVE.md';
 
 function updateSaveUi() {
   const btn = $('#btn-save'), st = $('#st-saved');
@@ -584,29 +611,11 @@ function handleDriveError(err, { retry } = {}) {
 
 /** Garantiza la sesión de Google (si hace falta abre la ventana de inicio de sesión). */
 async function ensureDriveSession({ interactive = true } = {}) {
-  if (!drive.isConfigured()) {
-    if (!interactive || !(await showDriveSetup())) return false;
-  }
   if (drive.hasToken()) return true;
   if (!interactive) return false;
-  try {
-    let u = await drive.signIn();
-    const want = (driveConfig().loginHint || '').toLowerCase();
-    if (want && u.email && u.email.toLowerCase() !== want) {
-      const c = await modal({
-        title: 'Otra cuenta de Google', tag: 'GOOGLE DRIVE',
-        body: h('p', { class: 'help-p', style: { margin: 0, color: 'var(--fg)' } }, 'Entraste como ', h('b', {}, u.email), ', pero AeroTeX está configurado para guardar en ', h('b', {}, want), '.'),
-        actions: [{ label: 'Cancelar', value: null }, { label: 'Seguir con esta cuenta', value: 'keep' }, { label: 'Cambiar de cuenta', primary: true, value: 'switch' }],
-      });
-      if (c === 'switch') { drive.signOut(); u = await drive.signIn({ selectAccount: true }); }
-      else if (c !== 'keep') { drive.signOut(); return false; }
-    }
-    toast(`Conectado a Google Drive${u.email ? ' como ' + u.email : ''}.`, { type: 'ok', timeout: 3000 });
-    return true;
-  } catch (err) {
-    handleDriveError(err);
-    return false;
-  }
+  // Sin registrar en esta computadora: pantalla de registro / «ya me registré»
+  if (!isRegistered()) return (await showEntry({ view: 'welcome', dismissable: true })) === 'signed-in';
+  return signInFromApp();
 }
 
 /** Carpeta de Drive donde se guardan los proyectos (se elige una vez por cuenta). */
@@ -631,7 +640,7 @@ async function chooseFolder() {
   const canPick = drive.canPick();
   const body = h('div', {},
     h('p', { class: 'help-p' }, 'Elegí la carpeta de tu Google Drive donde AeroTeX guarda los proyectos (por ejemplo ', h('b', {}, 'Mi unidad › UTN'), '). Se elige una sola vez; después se cambia en Ajustes.'),
-    canPick ? null : h('p', { class: 'help-p', style: { color: 'var(--warn)' } }, 'Para elegir una carpeta que ya existe falta cargar la clave de API y el número de proyecto (Ajustes → Google Drive → Editar). Mientras tanto podés crear una carpeta nueva.'),
+    canPick ? null : h('p', { class: 'help-p', style: { color: 'var(--warn)' } }, 'Para elegir una carpeta que ya existe falta cargar la clave de API y el número de proyecto (botón de tu cuenta, arriba a la derecha → Mi cuenta). Mientras tanto podés crear una carpeta nueva.'),
     h('p', { class: 'help-p', style: { fontSize: '12px' } }, 'AeroTeX solo accede a esa carpeta y a los archivos que guarda en ella: no puede ver el resto de tu Drive.'),
   );
   const choice = await modal({
@@ -953,10 +962,10 @@ function saveAndCompile() {
   lastSaveKey = Date.now();
   compile();
   if (!state.project) return;
-  if (!drive.isConfigured()) {
+  if (!isRegistered()) {
     if (!state.warnedNoDrive) {
       state.warnedNoDrive = true;
-      toast('Compilando. Para que Ctrl+S también guarde en Google Drive, falta conectarlo (una sola vez).', { type: 'warn', timeout: 10000, action: { label: 'Conectar', onClick: () => saveToDrive() } });
+      toast('Compilando. Para que Ctrl+S también guarde en Google Drive, registrate o iniciá sesión (una sola vez).', { type: 'warn', timeout: 10000, action: { label: 'Iniciar sesión', onClick: () => saveToDrive() } });
     }
     return;
   }
@@ -971,65 +980,6 @@ function autoSaveTick() {
   if (Date.now() - state.lastChange < 4000) return; // esperar a que deje de escribir
   if (Date.now() - (state.project.drive.savedAt || 0) < min * 60000) return;
   saveToDrive({ auto: true });
-}
-
-/** Datos de Google Cloud (ID de cliente, clave de API, número de proyecto). */
-async function showDriveSetup() {
-  const mk = (value, placeholder) => h('input', { type: 'text', value: value || '', placeholder, spellcheck: 'false', autocomplete: 'off' });
-  const cid = mk(settings.drive.clientId || DRIVE_CONFIG.clientId, '1234567890-abcdef.apps.googleusercontent.com');
-  const key = mk(settings.drive.apiKey || DRIVE_CONFIG.apiKey, 'AIza…');
-  const app = mk(settings.drive.appId || DRIVE_CONFIG.appId, '123456789012');
-  const acc = mk(settings.drive.account, 'usuario@alumnos.frh.utn.edu.ar');
-  const err = h('div', { class: 'help', style: { color: 'var(--err)', marginBottom: '10px' } });
-  const origin = location.origin;
-  const body = h('div', {},
-    h('p', { class: 'help-p' }, 'AeroTeX guarda tus proyectos en tu Google Drive. Google exige que cada sitio tenga sus propios datos de acceso: se crean gratis, una sola vez, en Google Cloud (unos 10 minutos). Guía completa: ',
-      h('a', { href: GUIDE_URL, target: '_blank', rel: 'noopener' }, 'docs/GOOGLE-DRIVE.md'), '.'),
-    h('details', { class: 'steps' }, h('summary', {}, 'Ver los pasos resumidos'),
-      h('ol', {},
-        h('li', {}, 'Entrá a ', h('b', {}, 'console.cloud.google.com'), ' y creá un proyecto (por ejemplo «AeroTeX»).'),
-        h('li', {}, 'APIs y servicios → Biblioteca: habilitá ', h('b', {}, 'Google Drive API'), ' y ', h('b', {}, 'Google Picker API'), '.'),
-        h('li', {}, 'Google Auth Platform (pantalla de consentimiento): público ', h('b', {}, 'Externo'), '; en «Público» agregá tu cuenta como ', h('b', {}, 'usuario de prueba'), '.'),
-        h('li', {}, 'Credenciales → Crear → ', h('b', {}, 'ID de cliente de OAuth'), ' → Aplicación web. En «Orígenes de JavaScript autorizados» poné ', h('code', {}, origin), '.'),
-        h('li', {}, 'Credenciales → Crear → ', h('b', {}, 'Clave de API'), '. Restringila a sitios web ', h('code', {}, origin + '/*'), ' y a la API «Google Picker API».'),
-        h('li', {}, 'El ', h('b', {}, 'número de proyecto'), ' está en el Panel del proyecto (Información del proyecto).'))),
-    h('div', { class: 'field' }, h('label', {}, 'ID de cliente OAuth'), cid),
-    h('div', { class: 'field' }, h('label', {}, 'Clave de API (para el selector de archivos)'), key),
-    h('div', { class: 'field' }, h('label', {}, 'Número de proyecto'), app),
-    h('div', { class: 'field' }, h('label', {}, 'Cuenta de Google donde guardar (opcional)'), acc,
-      h('div', { class: 'help' }, 'Se sugiere al iniciar sesión, y AeroTeX avisa si entrás con otra cuenta.')),
-    err,
-    h('p', { class: 'help-p', style: { fontSize: '12px', marginBottom: 0 } }, 'Estos datos no son secretos y quedan guardados solo en este navegador. Para no cargarlos en cada computadora se pueden dejar fijos en assets/js/drive-config.js (la cuenta, mejor no: el repositorio es público).'),
-  );
-  const ok = await modal({
-    title: 'Conectar con Google Drive', tag: 'CONFIGURACIÓN', body, wide: true,
-    actions: [
-      { label: 'Cancelar', value: null },
-      {
-        label: 'Guardar y conectar', primary: true, getValue: () => true,
-        validate: () => {
-          const msgs = [];
-          if (!/^[\w-]+\.apps\.googleusercontent\.com$/.test(cid.value.trim())) msgs.push('El ID de cliente termina en .apps.googleusercontent.com.');
-          if (key.value.trim() && !/^AIza[\w-]{30,}$/.test(key.value.trim())) msgs.push('La clave de API empieza con «AIza».');
-          if (app.value.trim() && !/^\d{6,}$/.test(app.value.trim())) msgs.push('El número de proyecto tiene solo dígitos.');
-          if (acc.value.trim() && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(acc.value.trim())) msgs.push('La cuenta no parece un correo válido.');
-          err.textContent = msgs.join(' ');
-          return !msgs.length;
-        },
-      },
-    ],
-  });
-  if (!ok) return false;
-  const own = (v, def) => (v === (def || '') ? '' : v); // no duplicar lo que ya está en drive-config.js
-  settings.drive = {
-    clientId: own(cid.value.trim(), DRIVE_CONFIG.clientId),
-    apiKey: own(key.value.trim(), DRIVE_CONFIG.apiKey),
-    appId: own(app.value.trim(), DRIVE_CONFIG.appId),
-    account: acc.value.trim().toLowerCase(),
-  };
-  saveSettings();
-  applyDriveConfig();
-  return drive.isConfigured();
 }
 
 // ================================================================== Archivos
@@ -1848,6 +1798,7 @@ function initPdfToolbar() {
 // ================================================================== Atajos globales
 function initShortcuts() {
   document.addEventListener('keydown', (e) => {
+    if (entryOpen()) return; // pantalla de entrada
     const mod = e.ctrlKey || e.metaKey;
     if (mod && (e.key === 's' || e.key === 'S' || e.key === 'Enter')) {
       e.preventDefault();
@@ -1865,6 +1816,7 @@ function initShortcuts() {
     }
   });
   window.addEventListener('hashchange', () => {
+    if (location.hash.startsWith('#acceso=')) { importAccessLink(); return; }
     if (location.hash === '#transformador') openTransformer(); else if (transformerOpen()) closeTransformer();
   });
 }
@@ -2012,12 +1964,12 @@ function showSettings() {
     row('Ajuste de línea', 'Las líneas largas se muestran en varias filas.', check(settings.wrap, v => { settings.wrap = v; saveSettings(); editor.setWrap(v); })),
     row('Modo de teclado', null, sel([['default', 'Normal'], ['vim', 'Vim']], settings.keyboard, v => { settings.keyboard = v; saveSettings(); editor.setKeyboard(v); })),
     row('Tema', null, sel([['dark', 'Oscuro'], ['light', 'Claro']], settings.theme, v => { settings.theme = v; saveSettings(); applyTheme(); })),
-    h('div', { class: 'help-section' }, 'GOOGLE DRIVE'),
+    h('div', { class: 'help-section' }, 'CUENTA Y GOOGLE DRIVE'),
     row('Cuenta',
-      drive.hasToken() ? `Conectado como ${user?.email || 'cuenta de Google'}` : (configured ? 'Sin conectar: se conecta al abrir o guardar.' : 'Falta configurar la conexión.'),
+      drive.hasToken() ? `Sesión iniciada como ${user?.email || accountEmail() || 'cuenta de Google'}` : (configured ? `Sin iniciar sesión${accountEmail() ? ' (' + accountEmail() + ')' : ''}: se pide al abrir o guardar.` : 'Sin registrar en esta computadora.'),
       drive.hasToken()
-        ? btn('Desconectar', () => { drive.signOut(); if (sctx) sctx.close(null); toast('Se cerró la sesión de Google en esta pestaña.', { type: 'info' }); })
-        : btn('Conectar', later(() => ensureDriveSession()), !configured)),
+        ? btn('Mi cuenta…', later(showAccountDialog))
+        : btn(configured ? 'Iniciar sesión' : 'Registrarme…', later(() => ensureDriveSession()))),
     row('Carpeta de los proyectos',
       folder ? `${folder.name}${folder.account ? ' · ' + folder.account : ''}` : 'Sin elegir (se pide al guardar por primera vez).',
       btn('Cambiar…', later(async () => { if (await ensureDriveSession()) { try { await ensureFolder({ change: true }); } catch (err) { handleDriveError(err); } } }), !configured)),
@@ -2025,7 +1977,7 @@ function showSettings() {
       sel([[0, 'Desactivado'], [2, 'Cada 2 min'], [5, 'Cada 5 min'], [10, 'Cada 10 min']], settings.driveAutosave, v => { settings.driveAutosave = +v; saveSettings(); })),
     row('Datos de Google Cloud',
       configured ? (drive.canPick() ? 'ID de cliente, clave de API y número de proyecto cargados.' : 'Falta la clave de API o el número de proyecto (para elegir carpetas y archivos).') : 'ID de cliente, clave de API y número de proyecto.',
-      btn('Editar…', later(showDriveSetup))),
+      btn('Editar…', later(showAccountDialog))),
     row('Copia en la PC', 'Descarga el proyecto como .zip (el mismo formato que en Drive).', h('button', { class: 'btn', type: 'button', onclick: exportZip, disabled: !state.project }, icon('zip'), 'Descargar .zip')),
   );
   modal({ title: 'Ajustes', tag: 'CONFIGURACIÓN', body, onOpen: (ctx) => { sctx = ctx; } });
@@ -2046,6 +1998,8 @@ function showHelp() {
     ),
     h('div', { class: 'help-section' }, 'FRAGMENTOS (escribí el nombre y presioná Tab)'),
     h('p', { class: 'help-p' }, ...['fig', 'tab', 'eq', 'ali', 'item', 'enum', 'sec', 'sub', 'code', 'plot'].flatMap((s, i) => [i ? ' ' : '', h('code', {}, s)]), ' — figura, tabla, ecuación, ecuaciones alineadas, listas, sección, subsección, código y gráfico pgfplots.'),
+    h('div', { class: 'help-section' }, 'TU CUENTA'),
+    h('p', { class: 'help-p' }, 'Tu cuenta de AeroTeX es tu ', h('b', {}, 'cuenta de Google'), '. La primera vez te registrás y cargás, una sola vez, el ID de cliente OAuth, la clave de API y el número de proyecto de Google Cloud. Quedan guardados en esta computadora y en tu Google Drive (en una carpeta oculta que solo usa AeroTeX), así que en otra computadora alcanza con ', h('b', {}, 'Ya me registré'), ' + tu ID de cliente, o con tu ', h('b', {}, 'enlace de acceso rápido'), '. Para cambiarlos: botón de la cuenta (arriba a la derecha) → ', h('b', {}, 'Mi cuenta'), '.'),
     h('div', { class: 'help-section' }, 'CÓMO FUNCIONA'),
     h('p', { class: 'help-p' }, 'Los proyectos se guardan en tu ', h('b', {}, 'Google Drive'), ', en la carpeta que elijas (por ejemplo Mi unidad › UTN), como un archivo ', h('b', {}, 'Nombre.zip'), '. La primera vez que guardás se crea el .zip; después, cada ', h('kbd', {}, 'Ctrl'), '+', h('kbd', {}, 'S'), ' o el botón ', h('b', {}, 'Guardar'), ' lo reescribe. El botón ', h('b', {}, 'Abrir'), ' lista los proyectos de esa carpeta.'),
     h('p', { class: 'help-p' }, 'AeroTeX no guarda proyectos en el navegador: lo que no guardes en Drive se pierde al cerrar la pestaña (el navegador te avisa). El punto ámbar en ', h('b', {}, 'Guardar'), ' indica cambios sin guardar. Dentro del .zip va un índice ', h('code', {}, 'aerotex.json'), ' con el archivo principal y una huella de cada archivo; el .zip también se puede subir a Overleaf o compilar con TeX Live en una PC.'),
@@ -2057,7 +2011,7 @@ function showHelp() {
     h('div', { class: 'help-section' }, 'ERRORES FRECUENTES'),
     h('p', { class: 'help-p' }, 'Cada error de la lista muestra el archivo y la línea (clic para ir) y una explicación en castellano. Corregí siempre el ', h('b', {}, 'primer'), ' error: los siguientes suelen ser consecuencia de ese.'),
   );
-  modal({ title: 'Ayuda', tag: 'AEROTEX v1.2', body, wide: true });
+  modal({ title: 'Ayuda', tag: 'AEROTEX v1.3', body, wide: true });
 }
 
 main().catch((err) => {

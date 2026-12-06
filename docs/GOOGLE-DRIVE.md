@@ -4,7 +4,8 @@ AeroTeX guarda cada proyecto en tu Google Drive como un archivo **`Nombre.zip`**
 (por ejemplo **Mi unidad › UTN**). Para que una página web pueda escribir en tu Drive, Google exige que el sitio
 tenga sus propios datos de acceso en **Google Cloud**. Se crean gratis y **una sola vez** (unos 10 minutos).
 
-Vas a obtener tres datos:
+Vas a obtener tres datos, que se cargan **una sola vez** al registrarte en la pantalla de entrada de AeroTeX
+(Paso 7). Después quedan guardados en tu Google Drive y en otra computadora alcanza con iniciar sesión:
 
 | Dato | Ejemplo | Para qué |
 |---|---|---|
@@ -14,8 +15,11 @@ Vas a obtener tres datos:
 
 > **¿Es seguro?** AeroTeX pide el permiso más limitado de Drive (`drive.file`): solo puede ver y modificar
 > los archivos que **él mismo creó** o que **vos elegiste** en el selector de Google. No puede leer el resto de
-> tu Drive. El inicio de sesión dura una hora, vive solo en la pestaña y no se guarda en ningún lado.
-> Estos tres datos no son secretos: funcionan únicamente desde la dirección de tu página.
+> tu Drive. Además pide `drive.appdata`: una **carpeta oculta, exclusiva de AeroTeX**, donde guarda tu perfil
+> (estos tres datos, tu cuenta y tus preferencias) para no volver a pedírtelos en otra computadora. Esa carpeta
+> no aparece entre tus archivos y ninguna otra app puede leerla. El inicio de sesión dura una hora, vive solo en
+> la pestaña y no se guarda en ningún lado. Estos tres datos no son secretos: funcionan únicamente desde la
+> dirección de tu página.
 
 ---
 
@@ -73,19 +77,44 @@ Vas a obtener tres datos:
 En la página principal del proyecto (**Panel** / *Dashboard*, tarjeta *Información del proyecto*) o en
 **IAM y administración → Configuración**, copiá el **Número del proyecto** (solo dígitos; no es el *ID del proyecto*).
 
-## Paso 7 — Cargar los datos en AeroTeX
+## Paso 7 — Registrarte en AeroTeX (una sola vez)
 
-1. Abrí AeroTeX → **⚙ Ajustes** → sección **GOOGLE DRIVE** → **Datos de Google Cloud → Editar…**
-   (también aparece solo la primera vez que tocás **Abrir** o **Guardar**).
-2. Pegá el **ID de cliente**, la **Clave de API** y el **Número de proyecto**.
-   En **Cuenta de Google donde guardar** escribí tu cuenta de la facultad: AeroTeX la sugiere al iniciar sesión
-   y te avisa si entrás con otra cuenta por error.
-3. **Guardar y conectar**. Se abre la ventana de Google:
-   * elegí tu cuenta `@alumnos.frh.utn.edu.ar`;
+1. Abrí AeroTeX. Aparece la **pantalla de entrada** → **Registrarme (primera vez)**.
+2. Completá el formulario:
+   * **Tu cuenta de Google**: la cuenta donde se guardan los proyectos (por ejemplo la de la facultad).
+     AeroTeX la propone al iniciar sesión y te avisa si entrás con otra por error.
+   * **ID de cliente OAuth** (Paso 4), **Clave de API** (Paso 5) y **Número de proyecto** (Paso 6).
+     Cada campo se marca con ✓ cuando el dato tiene el formato correcto. Si pegás de más (por ejemplo, el
+     archivo JSON que descarga Google Cloud), AeroTeX se queda solo con el dato.
+3. **Registrarme y conectar con Google**. Se abre la ventana de Google:
+   * elegí tu cuenta;
    * si aparece *«Google no verificó esta app»* → **Continuar** (es tu propia app en modo prueba);
-   * aceptá el permiso *«Ver, editar, crear y borrar solo los archivos específicos de Google Drive que uses con esta app»*.
+   * aceptá los dos permisos: *ver, editar, crear y borrar solo los archivos específicos de Google Drive que uses
+     con esta app* y *ver, crear y borrar su propia configuración en tu Google Drive* (la carpeta oculta).
+4. Listo: la pantalla muestra **«Tu cuenta quedó registrada»** y tu **enlace de acceso rápido** (ver abajo).
 
-Los datos quedan guardados en ese navegador. En otra computadora se cargan una vez más.
+Desde ahora, cada vez que entres a AeroTeX alcanza con **Iniciar sesión con Google** (un clic).
+También podés tocar **Entrar sin iniciar sesión** para escribir y compilar sin Drive.
+
+### En otra computadora
+
+Google pide el ID de cliente para abrir su ventana, así que una computadora nueva lo necesita **una vez**.
+Hay dos formas, y en las dos el resto (clave de API, número de proyecto, carpeta, último proyecto y
+preferencias como el tema) se recupera solo de tu Drive:
+
+* **Ya me registré: iniciar sesión** → pegá tu **ID de cliente** → **Iniciar sesión con Google**.
+* Abrí tu **enlace de acceso rápido** (`https://lag-fc.github.io/Herramienta_Elo/#acceso=…`). Lo copiás desde
+  el botón de tu cuenta (arriba a la derecha) → **Copiar enlace de acceso rápido**. Guardalo en tus marcadores
+  o mandátelo por correo. No incluye tu correo ni ninguna contraseña, y lo que va después de `#` nunca se envía
+  a ningún servidor.
+
+### Cambiar tus datos, cerrar sesión
+
+* Botón de tu cuenta (arriba a la derecha, con tu inicial) → **Mi cuenta y datos de Google Cloud…**: ahí ves y
+  modificás la cuenta, el ID de cliente, la clave de API y el número de proyecto. Al guardar se actualizan en
+  esta computadora y en tu Drive.
+* **Cerrar sesión**: vuelve a la pantalla de entrada. **Olvidar esta computadora…** además borra tus datos del
+  navegador (conviene en computadoras compartidas, como las de un laboratorio); siguen guardados en tu Drive.
 
 ## Paso 8 — Elegir la carpeta y guardar por primera vez
 
@@ -132,11 +161,15 @@ Nombre.zip
 | El selector de carpetas no abre o dice que la clave no es válida | Revisá que **Google Picker API** esté habilitada y que la clave de API tenga el sitio `https://lag-fc.github.io/*`. |
 | *El navegador bloqueó la ventana de Google* | Permití las ventanas emergentes para `lag-fc.github.io` (ícono a la derecha de la barra de direcciones). |
 | *La sesión de Google venció* | Pasa después de una hora: tocá **Reconectar** en el aviso; el guardado se reintenta solo. |
+| *Se cerró la ventana de Google antes de terminar* (y Google mostró *invalid_client*) | El ID de cliente está mal copiado: corregilo en **Mi cuenta** (o en el formulario de registro). |
+| *No se otorgó el permiso para guardar tu perfil en Drive* | En la ventana de Google quedó sin marcar el permiso de configuración. Todo funciona igual, pero en otra computadora vas a tener que cargar los datos (o usar el enlace de acceso rápido). Para activarlo: **Mi cuenta → Activarla**. |
+| *Faltan la clave de API y el número de proyecto* (al entrar en otra computadora) | No estaban guardados en tu Drive (por ejemplo, porque no se otorgó el permiso de configuración). Completalos en **Mi cuenta**. |
 | Quiero probar AeroTeX en mi PC (`http://localhost:8000`) | Agregá también `http://localhost:8000` en los orígenes del Paso 4 y en la clave de API. |
 
 ## Dejar los datos fijos para todas las computadoras (opcional)
 
 El ID de cliente y el número de proyecto se pueden escribir en `assets/js/drive-config.js` del repositorio.
-Así AeroTeX queda configurado en cualquier navegador. La clave de API también se puede poner ahí, pero GitHub
+Así AeroTeX queda configurado en cualquier navegador: no hace falta registrarse ni pegar el ID de cliente en una
+computadora nueva, solo **Iniciar sesión con Google**. La clave de API también se puede poner ahí, pero GitHub
 puede marcarla como «secreto expuesto» al subirla, aunque esté restringida a tu sitio. Si no querés ese aviso,
-cargala desde Ajustes. **No escribas tu correo en ese archivo**: el repositorio es público.
+cargala en **Mi cuenta** (queda en tu perfil de Drive). **No escribas tu correo en ese archivo**: el repositorio es público.

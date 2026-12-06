@@ -24,11 +24,24 @@ La herramienta es una página estática: GitHub la publica gratis con **GitHub P
 
 ---
 
-## 2. Conectar Google Drive (una sola vez)
+## 2. Registrarte e iniciar sesión (una sola vez)
 
-AeroTeX no guarda proyectos en el navegador: los guarda en tu Google Drive. Para eso hay que crear, gratis y una
-sola vez, los datos de acceso de la página en Google Cloud (unos 10 minutos) y cargarlos en
-**⚙ Ajustes → Google Drive**. La guía paso a paso está en **[docs/GOOGLE-DRIVE.md](docs/GOOGLE-DRIVE.md)**.
+AeroTeX no guarda proyectos en el navegador: los guarda en tu Google Drive. Tu **cuenta de AeroTeX es tu cuenta
+de Google** (no hay contraseñas nuevas ni servidor propio).
+
+1. Creá, gratis y una sola vez, los datos de acceso de la página en Google Cloud (unos 10 minutos):
+   **ID de cliente OAuth**, **clave de API** y **número de proyecto**. Guía paso a paso:
+   **[docs/GOOGLE-DRIVE.md](docs/GOOGLE-DRIVE.md)**.
+2. Al abrir AeroTeX aparece la **pantalla de entrada** → **Registrarme (primera vez)** → completá el formulario
+   → **Registrarme y conectar con Google**.
+3. Listo. Los datos quedan guardados en esa computadora y en tu Google Drive (en una carpeta oculta que solo usa
+   AeroTeX). Las próximas veces: **Iniciar sesión con Google**.
+
+* **Otra computadora:** **Ya me registré** → pegá tu ID de cliente, o abrí tu **enlace de acceso rápido**. La
+  clave de API, el número de proyecto, la carpeta, el último proyecto y tus preferencias se recuperan de Drive.
+* **Cambiar los datos:** botón de tu cuenta (arriba a la derecha) → **Mi cuenta**.
+* **Cerrar sesión / Olvidar esta computadora:** en el mismo menú.
+* Sin cuenta también se puede: **Entrar sin iniciar sesión** (escribir, compilar, importar y descargar .zip).
 
 ---
 
@@ -36,6 +49,7 @@ sola vez, los datos de acceso de la página en Google Cloud (unos 10 minutos) y 
 
 | Acción | Cómo |
 |---|---|
+| Mi cuenta, cerrar sesión | Botón con tu inicial (arriba a la derecha) |
 | Abrir un proyecto de Drive | Botón **Abrir** (lista los proyectos de tu carpeta; **Buscar en Drive…** abre otro .zip o un .tex) |
 | Guardar en Drive | Botón **Guardar** o <kbd>Ctrl</kbd>+<kbd>S</kbd> (que además compila). La primera vez crea `Nombre.zip`; después lo reescribe |
 | Compilar | Botón **Compilar** o <kbd>Ctrl</kbd>+<kbd>Enter</kbd> |
@@ -154,6 +168,8 @@ assets/css/app.css       ← estilos (tema oscuro/claro)
 assets/js/               ← código: app.js (principal), editor.js, pdfview.js, compiler.js,
                            logparser.js (errores), latex-tools.js (esquema, conteo),
                            drive.js (Google Drive), project-zip.js (formato del .zip),
+                           account.js (pantalla de entrada, registro, Mi cuenta y perfil
+                           sincronizado en Drive), flow-art.js (ilustración de la entrada),
                            drive-config.js (datos públicos de Google Cloud, opcional),
                            legacy.js (recupera proyectos de la versión anterior),
                            transformer.js (sección Transformador a LaTeX), to-latex.js y
