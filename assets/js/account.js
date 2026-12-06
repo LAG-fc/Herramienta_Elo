@@ -10,10 +10,18 @@
 //    alcanza con iniciar sesión.
 //
 //  Tu cuenta de AeroTeX ES tu cuenta de Google: no hay contraseñas propias
-//  ni servidor de AeroTeX. Para abrir la ventana de Google en una computadora
-//  nueva hace falta el ID de cliente OAuth: se pega una vez, o se abre el
-//  «enlace de acceso rápido» (lo lleva incluido, después de # — esa parte
-//  de la dirección nunca se envía a ningún servidor).
+//  ni servidor de AeroTeX.
+//
+//  Dos modos:
+//  · SITIO CONFIGURADO (drive-config.js completo, el caso normal): nadie
+//    carga datos. La pantalla de entrada solo muestra «Iniciar sesión con
+//    Google», la primera vez y las siguientes, en cualquier computadora.
+//    En «Mi cuenta → Opciones avanzadas» se pueden usar credenciales propias
+//    (override); si no, mandan siempre las del sitio.
+//  · SIN CONFIGURAR (drive-config.js vacío, por ejemplo una copia propia):
+//    registro con los datos de Google Cloud una vez; en otra computadora se
+//    pega el ID de cliente o se abre el «enlace de acceso rápido» (lo lleva
+//    después de # — esa parte de la dirección nunca se envía a un servidor).
 // =========================================================================
 
 import { h, icon, toast, modal, openMenu, confirmDialog } from './ui.js';
@@ -33,6 +41,9 @@ export const RE = {
   appId: /^\d{6,}$/,
   email: /^[^@\s]+@[^@\s]+\.[^@\s]+$/,
 };
+
+/** true si drive-config.js trae los datos de Google Cloud: no hay que registrarse. */
+export const SITE = RE.clientId.test(DRIVE_CONFIG.clientId || '');
 
 let host = null;          // funciones de app.js
 let S = null;             // ajustes (objeto compartido con app.js)
@@ -63,13 +74,21 @@ export function initAccount(hostApi) {
   setInterval(renderAccountButton, 30_000); // la sesión de Google dura ~1 h
 }
 
-/** Datos de Google Cloud vigentes: los de la persona o, si faltan, los fijos del sitio. */
+/** ¿La persona eligió usar credenciales propias en vez de las del sitio? */
+const overridden = () => SITE && !!S.drive?.override;
+
+/**
+ * Datos de Google Cloud vigentes. Con el sitio configurado mandan los de
+ * drive-config.js (salvo que la persona haya elegido otros en «Mi cuenta»):
+ * así, datos viejos guardados en el navegador o en Drive no los pisan.
+ */
 export function googleConfig() {
   const d = S.drive || {};
+  const mine = !SITE || d.override;
   return {
-    clientId: d.clientId || DRIVE_CONFIG.clientId || '',
-    apiKey: d.apiKey || DRIVE_CONFIG.apiKey || '',
-    appId: d.appId || DRIVE_CONFIG.appId || '',
+    clientId: (mine && d.clientId) || DRIVE_CONFIG.clientId || '',
+    apiKey: (mine && d.apiKey) || DRIVE_CONFIG.apiKey || '',
+    appId: (mine && d.appId) || DRIVE_CONFIG.appId || '',
     loginHint: d.account || '',
     sync: !S.syncOff,
   };
@@ -100,12 +119,18 @@ function quietly(fn) {
 
 /** Guarda lo que la persona escribió en el formulario (cuenta + datos de Google Cloud). */
 function saveGoogle(v) {
-  S.drive = {
-    clientId: own(v.clientId, DRIVE_CONFIG.clientId),
-    apiKey: own(v.apiKey, DRIVE_CONFIG.apiKey),
-    appId: own(v.appId, DRIVE_CONFIG.appId),
-    account: (v.account || '').trim().toLowerCase(),
+  const d = S.drive || {};
+  const g = {
+    clientId: own(v.clientId || '', DRIVE_CONFIG.clientId),
+    apiKey: own(v.apiKey || '', DRIVE_CONFIG.apiKey),
+    appId: own(v.appId || '', DRIVE_CONFIG.appId),
   };
+  S.drive = {
+    ...g,
+    account: v.account === undefined ? (d.account || '') : String(v.account).trim().toLowerCase(),
+  };
+  // Con el sitio configurado, solo si escribió datos distintos de los del sitio
+  if (SITE && (g.clientId || g.apiKey || g.appId)) S.drive.override = true;
   host.save();
   applyConfig();
 }
@@ -153,6 +178,11 @@ export function importAccessLink() {
   if (!/^#acceso=/.test(location.hash)) return false;
   const v = parseAccess(location.hash);
   history.replaceState(null, '', location.pathname + location.search);
+  if (SITE) {
+    // AeroTeX ya trae los datos: el enlace viejo no hace falta (y no pisa nada)
+    toast('Este enlace ya no hace falta: AeroTeX ya trae los datos de Google Cloud. Para entrar alcanza con «Iniciar sesión con Google».', { type: 'info', timeout: 8000 });
+    return false;
+  }
   if (!v) {
     toast('El enlace de acceso rápido está incompleto o dañado. Copialo de nuevo desde «Mi cuenta».', { type: 'warn', timeout: 9000 });
     return false;
@@ -173,12 +203,13 @@ async function copyText(text, okMsg = 'Enlace copiado.') {
  * Abre la ventana de Google (llamar como respuesta a un clic), controla que
  * sea la cuenta registrada y sincroniza el perfil. Lanza DriveError.
  */
-export async function signIn({ selectAccount = false, announce = true } = {}) {
+export async function signIn({ selectAccount = false, announce = true, switching = false } = {}) {
   const u = await drive.signIn({ selectAccount });
   const want = (S.drive?.account || '').toLowerCase();
   const got = (u.email || '').toLowerCase();
   let changed = false;
-  if (want && got && got !== want) {
+  if (want && got && got !== want && switching) changed = true; // pidió otra cuenta a propósito
+  else if (want && got && got !== want) {
     renderAccountButton();
     const c = await modal({
       title: 'Otra cuenta de Google', tag: 'MI CUENTA',
@@ -200,7 +231,11 @@ export async function signIn({ selectAccount = false, announce = true } = {}) {
   lastSync = await syncProfile({ accountChanged: changed });
   renderAccountButton();
   if (announce) {
-    toast(`Sesión iniciada${got ? ' como ' + got : ''}.` + (lastSync?.restored ? ' Se cargaron tus datos guardados en Drive.' : ''), { type: 'ok', timeout: 3500 });
+    if (SITE && !want) {
+      toast(`¡Listo! Entraste${got ? ' como ' + got : ''}.` + (lastSync?.restored ? ' Se cargaron tus preferencias guardadas en Drive.' : '') + ' La próxima vez —acá o en otra computadora— alcanza con «Iniciar sesión con Google».', { type: 'ok', timeout: 7000 });
+    } else {
+      toast(`Sesión iniciada${got ? ' como ' + got : ''}.` + (lastSync?.restored ? (SITE ? ' Se cargaron tus preferencias guardadas en Drive.' : ' Se cargaron tus datos guardados en Drive.') : ''), { type: 'ok', timeout: 3500 });
+    }
   }
   return u;
 }
@@ -221,7 +256,9 @@ const sameProfile = (a, b) => JSON.stringify({ ...a, updated: 0 }) === JSON.stri
 function applyRemote(r) {
   const g = r.google || {}, st = r.settings || {}, d = S.drive || {};
   quietly(() => {
-    S.drive = {
+    // Con el sitio configurado, los datos de Google Cloud del perfil son solo
+    // informativos: mandan los del sitio (o los propios de esta computadora).
+    S.drive = SITE ? { ...d, account: d.account || String(r.account || '').toLowerCase() } : {
       clientId: d.clientId, // el que se acaba de usar para entrar: funciona
       apiKey: RE.apiKey.test(g.apiKey || '') ? own(g.apiKey, DRIVE_CONFIG.apiKey) : d.apiKey,
       appId: RE.appId.test(String(g.appId || '')) ? own(String(g.appId), DRIVE_CONFIG.appId) : d.appId,
@@ -247,7 +284,9 @@ async function syncProfile({ accountChanged = false } = {}) {
       // No se otorgó el permiso: no volver a pedirlo en cada inicio de sesión.
       quietly(() => { S.syncOff = true; });
       applyConfig();
-      toast('No se otorgó el permiso para guardar tu perfil en Drive: en otra computadora vas a tener que cargar los datos otra vez (o usar tu enlace de acceso rápido). Se puede activar en «Mi cuenta».', { type: 'warn', timeout: 12000 });
+      toast(SITE
+        ? 'No se otorgó el permiso para guardar tus preferencias en Drive: en otra computadora vas a empezar con las preferencias de fábrica. Se puede activar en «Mi cuenta».'
+        : 'No se otorgó el permiso para guardar tu perfil en Drive: en otra computadora vas a tener que cargar los datos otra vez (o usar tu enlace de acceso rápido). Se puede activar en «Mi cuenta».', { type: 'warn', timeout: 12000 });
     }
     return null;
   }
@@ -318,14 +357,18 @@ function steps() {
       h('li', {}, 'Guía completa con capturas de cada paso: ', h('a', { href: GUIDE_URL, target: '_blank', rel: 'noopener' }, 'docs/GOOGLE-DRIVE.md'), '.')));
 }
 
-/** Campos de la cuenta y de Google Cloud, con validación en cada campo. */
-function credentialForm(values) {
+/**
+ * Campos de la cuenta y de Google Cloud, con validación en cada campo.
+ * La cuenta es opcional: solo sirve para que Google proponga esa cuenta
+ * (después de entrar se completa sola con la que elegiste).
+ */
+function credentialForm(values, { account = true } = {}) {
   const defs = [
-    { key: 'account', label: 'Tu cuenta de Google', ph: 'usuario@gmail.com', help: 'La cuenta donde se guardan tus proyectos (Gmail o la institucional).', bad: 'Escribí un correo válido.' },
+    account ? { key: 'account', label: 'Tu cuenta de Google (opcional)', ph: 'usuario@gmail.com', help: 'Para que Google te proponga esa cuenta. Si la dejás vacía, se completa sola al iniciar sesión.', bad: 'Escribí un correo válido (o dejalo vacío).', optional: true } : null,
     { key: 'clientId', label: 'ID de cliente OAuth', ph: '1234567890-abc123def.apps.googleusercontent.com', help: 'Termina en .apps.googleusercontent.com', bad: 'El ID de cliente termina en .apps.googleusercontent.com.' },
     { key: 'apiKey', label: 'Clave de API', ph: 'AIza…', help: 'Empieza con AIza. La usa el selector de archivos de Google.', bad: 'La clave de API empieza con «AIza» y tiene unos 39 caracteres.' },
     { key: 'appId', label: 'Número de proyecto', ph: '123456789012', help: 'Solo dígitos: está en el Panel de tu proyecto de Google Cloud.', bad: 'El número de proyecto tiene solo dígitos (no es el «ID del proyecto»).' },
-  ];
+  ].filter(Boolean);
   const re = { account: RE.email, clientId: RE.clientId, apiKey: RE.apiKey, appId: RE.appId };
   const fields = {};
   const el = h('div', { class: 'cred-form' });
@@ -349,8 +392,8 @@ function credentialForm(values) {
     };
     const check = (show) => {
       const v = input.value.trim();
-      const ok = re[d.key].test(v);
-      wrap.classList.toggle('valid', ok);
+      const ok = (d.optional && !v) || re[d.key].test(v);
+      wrap.classList.toggle('valid', ok && !!v);
       if (show) { wrap.classList.toggle('invalid', !ok); msg.textContent = ok ? d.help : (v ? d.bad : 'Completá este dato.'); }
       else if (ok && wrap.classList.contains('invalid')) { wrap.classList.remove('invalid'); msg.textContent = d.help; }
       return ok;
@@ -364,6 +407,8 @@ function credentialForm(values) {
   return {
     el,
     get: () => Object.fromEntries(Object.entries(fields).map(([k, f]) => [k, f.input.value.trim()])),
+    set(v) { for (const [k, f] of Object.entries(fields)) if (k in v) { f.input.value = v[k] || ''; f.check(false); } },
+    ok: () => Object.values(fields).every(f => f.check(false)),
     validate() {
       let first = null;
       for (const f of Object.values(fields)) if (!f.check(true) && !first) first = f.input;
@@ -459,7 +504,9 @@ export function showEntry({ view = 'auto', dismissable = false } = {}) {
       catch (e) {
         if (e && e.code === 'CANCELLED') {
           err.classList.add('info');
-          err.textContent = 'Se cerró la ventana de Google antes de terminar. Si Google mostró un error (por ejemplo «invalid_client» u «origin_mismatch»), revisá tu ID de cliente y que en Google Cloud esté autorizado el origen ' + location.origin + '.';
+          err.textContent = SITE && !overridden()
+            ? 'Se cerró la ventana de Google antes de terminar. Si Google mostró «Acceso bloqueado» (error 403: access_denied), esa cuenta todavía no está habilitada en AeroTeX: hay que agregarla como «usuario de prueba» en el proyecto de Google Cloud (Google Auth Platform → Público).'
+            : 'Se cerró la ventana de Google antes de terminar. Si Google mostró un error (por ejemplo «invalid_client» u «origin_mismatch»), revisá tu ID de cliente y que en Google Cloud esté autorizado el origen ' + location.origin + '.';
         }
         else err.textContent = (e && e.message) || String(e);
         console.warn('[AeroTeX] inicio de sesión:', e);
@@ -476,14 +523,22 @@ export function showEntry({ view = 'auto', dismissable = false } = {}) {
         const err = errBox();
         const main = h('button', { class: 'btn primary entry-main', type: 'button' }, icon('user'), h('span', {}, 'Iniciar sesión con Google'), h('i', { class: 'spin' }));
         main.onclick = () => run(main, err, async () => { await signIn(); finish('signed-in'); });
-        const other = linkBtn('Usar otra cuenta de Google', () => run(other, err, async () => { await signIn({ selectAccount: true }); finish('signed-in'); }));
+        const other = linkBtn('Usar otra cuenta de Google', () => run(other, err, async () => { await signIn({ selectAccount: true, switching: true }); finish('signed-in'); }));
+        // Con el sitio configurado no hay registro: la primera vez también es un solo botón
+        const intro = acc
+          ? 'Entrá con tu cuenta de Google para abrir y guardar tus proyectos en tu Drive.'
+          : (SITE
+            ? ['Tu cuenta de AeroTeX es tu ', h('b', {}, 'cuenta de Google'), ': no hay que registrarse ni crear contraseñas. Tocá el botón, elegí tu cuenta y aceptá el permiso para guardar tus proyectos en tu Drive. ', h('b', {}, 'Es lo único que hay que hacer'), ', ahora y las próximas veces.']
+            : 'Entrá con tu cuenta de Google para abrir y guardar tus proyectos en tu Drive.');
         return [
-          kicker('INICIAR SESIÓN'),
-          h('h2', {}, acc ? 'Hola de nuevo' : 'Iniciar sesión'),
-          h('p', { class: 'entry-p' }, 'Entrá con tu cuenta de Google para abrir y guardar tus proyectos en tu Drive.'),
+          kicker(SITE && !acc ? 'BIENVENIDO/A' : 'INICIAR SESIÓN'),
+          h('h2', {}, acc ? 'Hola de nuevo' : (SITE ? 'Entrá a AeroTeX' : 'Iniciar sesión')),
+          h('p', { class: 'entry-p' }, ...[intro].flat()),
           acc ? h('div', { class: 'entry-acc' }, avatar(acc), h('div', { class: 'who' }, h('b', {}, acc), h('span', {}, 'Cuenta de AeroTeX en esta computadora'))) : null,
           main, err,
-          h('div', { class: 'entry-links' }, other, h('span', { class: 'dot' }, '·'), linkBtn('Mi cuenta y datos de Google Cloud', editData)),
+          SITE
+            ? h('div', { class: 'entry-links' }, other)
+            : h('div', { class: 'entry-links' }, other, h('span', { class: 'dot' }, '·'), linkBtn('Mi cuenta y datos de Google Cloud', editData)),
           divider(), guest(),
         ];
       },
@@ -620,6 +675,7 @@ export const entryOpen = () => !!entryEl;
 
 // ================================================================== Mi cuenta
 export async function showAccountDialog() {
+  if (SITE) return siteAccountDialog();
   const on = drive.hasToken();
   const email = accountEmail();
   const form = credentialForm(currentValues());
@@ -665,6 +721,83 @@ export async function showAccountDialog() {
     toast('Datos guardados en esta computadora. Se copian a tu Google Drive la próxima vez que inicies sesión.', { type: 'ok', timeout: 6000 });
   }
   return true;
+}
+
+/**
+ * «Mi cuenta» con el sitio configurado: no hay datos que cargar. Muestra la
+ * cuenta y la sincronización; las credenciales propias quedan en
+ * «Opciones avanzadas» (solo para quien use su propio proyecto de Google Cloud).
+ */
+async function siteAccountDialog() {
+  const on = drive.hasToken();
+  const email = accountEmail();
+  const custom = overridden();
+  const form = credentialForm(currentValues(), { account: false });
+  let ref = null;
+  const later = (fn) => () => { if (ref) ref.close(null); setTimeout(fn, 0); };
+  let syncLine;
+  if (on && drive.canSync()) syncLine = [icon('check'), h('span', {}, h('b', {}, 'Sincronización activada. '), 'Tus preferencias (tema, letra, carpeta de Drive, último proyecto…) se guardan en tu Google Drive, en una carpeta oculta que solo usa AeroTeX.')];
+  else if (S.syncOff) syncLine = [icon('alert'), h('span', {}, h('b', {}, 'Sincronización desactivada. '), 'No se otorgó el permiso de Google para guardar tus preferencias en Drive. ',
+    h('button', { class: 'entry-link', type: 'button', onclick: later(enableSync) }, 'Activarla'))];
+  else syncLine = [icon('cloud'), h('span', {}, 'Al iniciar sesión, tus preferencias se guardan también en tu Google Drive (carpeta oculta de AeroTeX) y te siguen a cualquier computadora.')];
+  const restore = h('button', { class: 'btn sm', type: 'button', onclick: () => { form.set({ clientId: DRIVE_CONFIG.clientId, apiKey: DRIVE_CONFIG.apiKey, appId: DRIVE_CONFIG.appId }); restore.disabled = true; } }, 'Volver a los datos de AeroTeX');
+  const adv = h('details', { class: 'steps adv' + (custom ? ' custom' : ''), open: custom || null },
+    h('summary', {}, 'Opciones avanzadas: usar otro proyecto de Google Cloud'),
+    h('p', { class: 'help-p' }, 'AeroTeX ya trae su ID de cliente OAuth, su clave de API y su número de proyecto: ', h('b', {}, 'no hace falta tocar nada'), '. Cambialos solo si querés conectar tu propio proyecto de Google Cloud. El cambio vale solo para esta computadora.'),
+    custom ? h('div', { class: 'entry-note warn' }, icon('alert'), h('div', {}, h('b', {}, 'En esta computadora se usan credenciales propias. '), 'Para volver a las de AeroTeX tocá el botón y guardá.', h('div', {}, restore))) : null,
+    form.el, steps());
+  const body = h('div', { class: 'acct' },
+    h('div', { class: 'help-section' }, 'CUENTA'),
+    h('div', { class: 'entry-acc' + (on ? ' on' : '') }, avatar(email),
+      h('div', { class: 'who' }, h('b', {}, email || 'Todavía no iniciaste sesión'), h('span', {}, on ? 'Sesión iniciada' : (email ? 'Sin iniciar sesión' : 'Tu cuenta de AeroTeX es tu cuenta de Google'))),
+      on ? h('button', { class: 'btn sm', type: 'button', onclick: later(() => signOutFlow()) }, 'Cerrar sesión')
+        : h('button', { class: 'btn sm', type: 'button', onclick: later(signInFromApp) }, 'Iniciar sesión')),
+    on ? h('div', { class: 'entry-links acct-links' }, h('button', { class: 'entry-link', type: 'button', onclick: later(switchAccount) }, 'Usar otra cuenta de Google')) : null,
+    h('div', { class: 'sync-line' + (on && drive.canSync() ? ' ok' : '') }, ...syncLine),
+    h('div', { class: 'help-section' }, 'EN OTRA COMPUTADORA'),
+    h('p', { class: 'help-p' }, 'Entrá a AeroTeX y tocá ', h('b', {}, '«Iniciar sesión con Google»'), '. No hay que cargar ningún dato ni registrarse.'),
+    adv,
+  );
+  const v = await modal({
+    title: 'Mi cuenta', tag: 'AEROTEX', body, wide: true,
+    onOpen: (ctx) => {
+      ref = ctx;
+      // «Guardar» solo tiene sentido con las opciones avanzadas abiertas
+      const save = ctx.box.querySelector('.modal-foot .btn.primary');
+      const sync = () => { if (save) save.hidden = !adv.open; };
+      adv.addEventListener('toggle', sync);
+      sync();
+    },
+    actions: [{ label: 'Cerrar', value: null }, {
+      label: 'Guardar cambios', primary: true, getValue: () => form.get(),
+      validate: () => { if (form.ok()) return true; adv.open = true; return form.validate(); },
+    }],
+  });
+  if (!v) return false;
+  const before = googleConfig();
+  if (['clientId', 'apiKey', 'appId'].every(k => before[k] === v[k])) return true; // nada que guardar
+  saveGoogle(v);
+  renderAccountButton();
+  const back = !overridden();
+  if (before.clientId !== googleConfig().clientId) {
+    drive.signOut();
+    renderAccountButton();
+    toast(back ? 'Listo: se usan otra vez los datos de AeroTeX. Volvé a iniciar sesión con Google.' : 'Credenciales propias guardadas en esta computadora. Volvé a iniciar sesión con Google.', { type: 'ok', timeout: 8000 });
+  } else {
+    toast(back ? 'Listo: se usan otra vez los datos de AeroTeX.' : 'Credenciales propias guardadas en esta computadora.', { type: 'ok', timeout: 5000 });
+  }
+  return true;
+}
+
+/** Cambiar a otra cuenta de Google (desde «Mi cuenta»). El proyecto abierto no se toca. */
+async function switchAccount() {
+  try { await flushProfile(); } catch (e) { /* se reintenta después */ }
+  try { await signIn({ selectAccount: true, switching: true }); return true; }
+  catch (e) {
+    if (e && e.code === 'CANCELLED') toast('Se canceló el inicio de sesión de Google.', { type: 'info', timeout: 3500 });
+    else toast((e && e.message) || String(e), { type: 'error', timeout: 12000 });
+    return false;
+  }
 }
 
 async function enableSync() {
@@ -735,10 +868,10 @@ export function accountMenu(anchor) {
     { element: h('div', { class: 'menu-account' }, avatar(email), h('div', { class: 'who' }, h('b', {}, email || 'Sin cuenta'), h('span', {}, on ? 'Sesión iniciada' : 'Sin iniciar sesión'))) },
     'sep',
     on ? null : { label: reg ? 'Iniciar sesión con Google' : 'Registrarme o iniciar sesión…', icon: 'user', onClick: signInFromApp },
-    { label: 'Mi cuenta y datos de Google Cloud…', icon: 'user', onClick: showAccountDialog },
+    { label: SITE ? 'Mi cuenta…' : 'Mi cuenta y datos de Google Cloud…', icon: 'user', onClick: showAccountDialog },
     // En el celular el botón de Ajustes no entra en la barra: va acá
     host.showSettings && matchMedia('(max-width: 560px)').matches ? { label: 'Ajustes…', icon: 'gear', onClick: host.showSettings } : null,
-    reg ? { label: 'Copiar enlace de acceso rápido', icon: 'copy', sub: 'Para entrar desde otra computadora', onClick: () => copyText(accessLink(), 'Enlace de acceso rápido copiado.') } : null,
+    reg && !SITE ? { label: 'Copiar enlace de acceso rápido', icon: 'copy', sub: 'Para entrar desde otra computadora', onClick: () => copyText(accessLink(), 'Enlace de acceso rápido copiado.') } : null,
     reg ? 'sep' : null,
     on || reg ? { label: 'Cerrar sesión', icon: 'x', onClick: () => signOutFlow() } : null,
     reg ? { label: 'Olvidar esta computadora…', icon: 'trash', danger: true, sub: 'Para computadoras compartidas', onClick: () => signOutFlow({ forget: true }) } : null,
@@ -748,11 +881,12 @@ export function accountMenu(anchor) {
 /** Cerrar sesión (y opcionalmente borrar los datos de este navegador). Recarga la página. */
 export async function signOutFlow({ forget = false } = {}) {
   if (host.isDirty() && !(await confirmDialog('Cambios sin guardar', 'El proyecto abierto tiene cambios que no se guardaron en Google Drive y se van a perder. ¿Cerrar sesión igual?', { okLabel: 'Cerrar sesión', danger: true }))) return false;
-  if (forget && !(await confirmDialog('Olvidar esta computadora',
-    'Se borran de este navegador tu cuenta, tus datos de Google Cloud y tus preferencias de AeroTeX. Siguen guardados en tu Google Drive: para volver a entrar acá vas a necesitar tu ID de cliente o tu enlace de acceso rápido. Conviene en computadoras compartidas (por ejemplo, las de un laboratorio).',
+  if (forget && !(await confirmDialog('Olvidar esta computadora', SITE
+    ? 'Se borran de este navegador tu cuenta y tus preferencias de AeroTeX, y se retira el permiso que le diste a AeroTeX en tu cuenta de Google. Tus proyectos y preferencias siguen en tu Google Drive: para volver a entrar alcanza con «Iniciar sesión con Google» (y aceptar el permiso otra vez). Conviene en computadoras compartidas (por ejemplo, las de un laboratorio); ahí cerrá también tu sesión de Google en el navegador.'
+    : 'Se borran de este navegador tu cuenta, tus datos de Google Cloud y tus preferencias de AeroTeX. Siguen guardados en tu Google Drive: para volver a entrar acá vas a necesitar tu ID de cliente o tu enlace de acceso rápido. Conviene en computadoras compartidas (por ejemplo, las de un laboratorio).',
     { okLabel: 'Olvidar', danger: true }))) return false;
   try { await flushProfile(); } catch (e) { /* se reintenta al volver a entrar */ }
-  drive.signOut();
+  drive.signOut({ revoke: forget });
   host.leave({ forget });
   return true;
 }

@@ -155,8 +155,13 @@ export async function signIn({ selectAccount = false } = {}) {
   return user;
 }
 
-export function signOut() {
-  if (token && window.google?.accounts?.oauth2) {
+/**
+ * Olvida la sesión de esta pestaña. Con revoke también se retira el permiso
+ * otorgado a AeroTeX (la próxima vez Google vuelve a pedir que lo aceptes):
+ * solo para «Olvidar esta computadora».
+ */
+export function signOut({ revoke = false } = {}) {
+  if (revoke && token && window.google?.accounts?.oauth2) {
     try { window.google.accounts.oauth2.revoke(token.value, () => {}); } catch (e) { /* opcional */ }
   }
   token = null;

@@ -14,7 +14,7 @@ import { buildOutline, wordCount, ext, basename, dirname, isTextPath, IMAGE_EXTE
 import { loadCatalog, loadTemplateFiles, templateThumb } from './templates.js';
 import { buildProjectZip, readProjectZip, normalizePath, guessCompiler, mimeFor, MANIFEST } from './project-zip.js';
 import * as drive from './drive.js';
-import { initAccount, noteSettings, showEntry, entryOpen, showAccountDialog, signInFromApp, importAccessLink, accountEmail, isRegistered, accountStrip } from './account.js';
+import { initAccount, noteSettings, showEntry, entryOpen, showAccountDialog, signInFromApp, importAccessLink, accountEmail, isRegistered, accountStrip, SITE } from './account.js';
 import { legacyProjects, legacyLoad, legacyDeleteAll } from './legacy.js';
 import { initTransformer, openTransformer, closeTransformer, transformerOpen, setTheme as setTransformerTheme, projectChanged as transformerProjectChanged } from './transformer.js';
 
@@ -26,7 +26,8 @@ const DEFAULTS = {
   autoCompile: false, autoDelay: 2500, server: 'ytotech', haltOnError: true,
   pdfInvert: false, view: 'split', splitPct: 50, sidebarW: 250, sidebar: true,
   logHeight: 200, outlinePct: 40, seenTlnetNote: false,
-  // Google Drive: datos de Google Cloud (si no están en drive-config.js), cuenta sugerida,
+  // Google Drive: datos de Google Cloud propios (solo si no se usan los de drive-config.js),
+  // cuenta sugerida,
   // carpeta elegida {id, name, account}, último archivo abierto {id, name, account}
   drive: { clientId: '', apiKey: '', appId: '', account: '' },
   driveFolder: null, lastDriveFile: null, driveAutosave: 0,
@@ -1975,7 +1976,7 @@ function showSettings() {
       btn('Cambiar…', later(async () => { if (await ensureDriveSession()) { try { await ensureFolder({ change: true }); } catch (err) { handleDriveError(err); } } }), !configured)),
     row('Guardado automático', 'Además de Ctrl+S, guarda solo en Drive cuando hay cambios (proyectos que ya están en Drive, con la sesión abierta).',
       sel([[0, 'Desactivado'], [2, 'Cada 2 min'], [5, 'Cada 5 min'], [10, 'Cada 10 min']], settings.driveAutosave, v => { settings.driveAutosave = +v; saveSettings(); })),
-    row('Datos de Google Cloud',
+    SITE ? null : row('Datos de Google Cloud',
       configured ? (drive.canPick() ? 'ID de cliente, clave de API y número de proyecto cargados.' : 'Falta la clave de API o el número de proyecto (para elegir carpetas y archivos).') : 'ID de cliente, clave de API y número de proyecto.',
       btn('Editar…', later(showAccountDialog))),
     row('Copia en la PC', 'Descarga el proyecto como .zip (el mismo formato que en Drive).', h('button', { class: 'btn', type: 'button', onclick: exportZip, disabled: !state.project }, icon('zip'), 'Descargar .zip')),
@@ -1999,7 +2000,9 @@ function showHelp() {
     h('div', { class: 'help-section' }, 'FRAGMENTOS (escribí el nombre y presioná Tab)'),
     h('p', { class: 'help-p' }, ...['fig', 'tab', 'eq', 'ali', 'item', 'enum', 'sec', 'sub', 'code', 'plot'].flatMap((s, i) => [i ? ' ' : '', h('code', {}, s)]), ' — figura, tabla, ecuación, ecuaciones alineadas, listas, sección, subsección, código y gráfico pgfplots.'),
     h('div', { class: 'help-section' }, 'TU CUENTA'),
-    h('p', { class: 'help-p' }, 'Tu cuenta de AeroTeX es tu ', h('b', {}, 'cuenta de Google'), '. La primera vez te registrás y cargás, una sola vez, el ID de cliente OAuth, la clave de API y el número de proyecto de Google Cloud. Quedan guardados en esta computadora y en tu Google Drive (en una carpeta oculta que solo usa AeroTeX), así que en otra computadora alcanza con ', h('b', {}, 'Ya me registré'), ' + tu ID de cliente, o con tu ', h('b', {}, 'enlace de acceso rápido'), '. Para cambiarlos: botón de la cuenta (arriba a la derecha) → ', h('b', {}, 'Mi cuenta'), '.'),
+    SITE
+      ? h('p', { class: 'help-p' }, 'Tu cuenta de AeroTeX es tu ', h('b', {}, 'cuenta de Google'), ': no hay que registrarse ni cargar datos. En cualquier computadora tocá ', h('b', {}, 'Iniciar sesión con Google'), ', elegí tu cuenta y listo (la primera vez Google te pide aceptar el permiso para tus archivos de AeroTeX). Tus preferencias se guardan en tu Google Drive, en una carpeta oculta que solo usa AeroTeX, y te siguen a cualquier computadora. Botón de la cuenta (arriba a la derecha) → ', h('b', {}, 'Mi cuenta'), ' para cambiar de cuenta o cerrar sesión.')
+      : h('p', { class: 'help-p' }, 'Tu cuenta de AeroTeX es tu ', h('b', {}, 'cuenta de Google'), '. La primera vez te registrás y cargás, una sola vez, el ID de cliente OAuth, la clave de API y el número de proyecto de Google Cloud. Quedan guardados en esta computadora y en tu Google Drive (en una carpeta oculta que solo usa AeroTeX), así que en otra computadora alcanza con ', h('b', {}, 'Ya me registré'), ' + tu ID de cliente, o con tu ', h('b', {}, 'enlace de acceso rápido'), '. Para cambiarlos: botón de la cuenta (arriba a la derecha) → ', h('b', {}, 'Mi cuenta'), '.'),
     h('div', { class: 'help-section' }, 'CÓMO FUNCIONA'),
     h('p', { class: 'help-p' }, 'Los proyectos se guardan en tu ', h('b', {}, 'Google Drive'), ', en la carpeta que elijas (por ejemplo Mi unidad › UTN), como un archivo ', h('b', {}, 'Nombre.zip'), '. La primera vez que guardás se crea el .zip; después, cada ', h('kbd', {}, 'Ctrl'), '+', h('kbd', {}, 'S'), ' o el botón ', h('b', {}, 'Guardar'), ' lo reescribe. El botón ', h('b', {}, 'Abrir'), ' lista los proyectos de esa carpeta.'),
     h('p', { class: 'help-p' }, 'AeroTeX no guarda proyectos en el navegador: lo que no guardes en Drive se pierde al cerrar la pestaña (el navegador te avisa). El punto ámbar en ', h('b', {}, 'Guardar'), ' indica cambios sin guardar. Dentro del .zip va un índice ', h('code', {}, 'aerotex.json'), ' con el archivo principal y una huella de cada archivo; el .zip también se puede subir a Overleaf o compilar con TeX Live en una PC.'),
@@ -2011,7 +2014,7 @@ function showHelp() {
     h('div', { class: 'help-section' }, 'ERRORES FRECUENTES'),
     h('p', { class: 'help-p' }, 'Cada error de la lista muestra el archivo y la línea (clic para ir) y una explicación en castellano. Corregí siempre el ', h('b', {}, 'primer'), ' error: los siguientes suelen ser consecuencia de ese.'),
   );
-  modal({ title: 'Ayuda', tag: 'AEROTEX v1.3', body, wide: true });
+  modal({ title: 'Ayuda', tag: 'AEROTEX v1.4', body, wide: true });
 }
 
 main().catch((err) => {

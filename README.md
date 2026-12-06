@@ -24,23 +24,23 @@ La herramienta es una página estática: GitHub la publica gratis con **GitHub P
 
 ---
 
-## 2. Registrarte e iniciar sesión (una sola vez)
+## 2. Iniciar sesión (un clic)
 
 AeroTeX no guarda proyectos en el navegador: los guarda en tu Google Drive. Tu **cuenta de AeroTeX es tu cuenta
-de Google** (no hay contraseñas nuevas ni servidor propio).
+de Google** (no hay contraseñas nuevas, ni registro, ni servidor propio).
 
-1. Creá, gratis y una sola vez, los datos de acceso de la página en Google Cloud (unos 10 minutos):
-   **ID de cliente OAuth**, **clave de API** y **número de proyecto**. Guía paso a paso:
-   **[docs/GOOGLE-DRIVE.md](docs/GOOGLE-DRIVE.md)**.
-2. Al abrir AeroTeX aparece la **pantalla de entrada** → **Registrarme (primera vez)** → completá el formulario
-   → **Registrarme y conectar con Google**.
-3. Listo. Los datos quedan guardados en esa computadora y en tu Google Drive (en una carpeta oculta que solo usa
-   AeroTeX). Las próximas veces: **Iniciar sesión con Google**.
+1. Abrí AeroTeX → **Iniciar sesión con Google**.
+2. Solo la primera vez: elegí tu cuenta y aceptá el permiso para los archivos de AeroTeX (si Google avisa
+   *«no verificó esta app»* → **Continuar**).
+3. Listo. Las próximas veces, y en cualquier otra computadora, es el mismo botón: tus preferencias, la carpeta
+   de Drive y el último proyecto se recuperan solos de tu Drive (carpeta oculta que solo usa AeroTeX).
 
-* **Otra computadora:** **Ya me registré** → pegá tu ID de cliente, o abrí tu **enlace de acceso rápido**. La
-  clave de API, el número de proyecto, la carpeta, el último proyecto y tus preferencias se recuperan de Drive.
-* **Cambiar los datos:** botón de tu cuenta (arriba a la derecha) → **Mi cuenta**.
-* **Cerrar sesión / Olvidar esta computadora:** en el mismo menú.
+* Los datos de Google Cloud (ID de cliente OAuth, clave de API y número de proyecto) ya vienen en
+  `assets/js/drive-config.js`: **nadie tiene que cargarlos**.
+* **Quién puede entrar:** las cuentas agregadas como **usuarios de prueba** en Google Cloud (Google Auth Platform
+  → Público). Cómo agregarlas y cómo revisar la clave de API: **[docs/GOOGLE-DRIVE.md](docs/GOOGLE-DRIVE.md)**.
+* **Mi cuenta, cambiar de cuenta, cerrar sesión, olvidar esta computadora:** botón con tu inicial (arriba a la
+  derecha).
 * Sin cuenta también se puede: **Entrar sin iniciar sesión** (escribir, compilar, importar y descargar .zip).
 
 ---
@@ -168,9 +168,9 @@ assets/css/app.css       ← estilos (tema oscuro/claro)
 assets/js/               ← código: app.js (principal), editor.js, pdfview.js, compiler.js,
                            logparser.js (errores), latex-tools.js (esquema, conteo),
                            drive.js (Google Drive), project-zip.js (formato del .zip),
-                           account.js (pantalla de entrada, registro, Mi cuenta y perfil
+                           account.js (pantalla de entrada, inicio de sesión, Mi cuenta y perfil
                            sincronizado en Drive), flow-art.js (ilustración de la entrada),
-                           drive-config.js (datos públicos de Google Cloud, opcional),
+                           drive-config.js (datos públicos de Google Cloud de AeroTeX),
                            legacy.js (recupera proyectos de la versión anterior),
                            transformer.js (sección Transformador a LaTeX), to-latex.js y
                            math-convert.js (texto con formato y ecuaciones → LaTeX),

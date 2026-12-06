@@ -999,6 +999,13 @@ body.entry-open .toasts { bottom: 16px; }
 .sync-line b { color: var(--fg); font-weight: 600; }
 .acct .cred-form { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; }
 .acct .cred-form .field { margin: 0; }
+.acct .acct-links { justify-content: flex-start; margin: -4px 0 10px; }
+/* Opciones avanzadas (sitio con datos fijos): credenciales propias */
+.acct details.adv { margin: 16px 0 0; }
+.acct details.adv > :not(summary) { margin: 0 12px 12px; }
+.acct details.adv > .help-p { margin-top: 2px; }
+.acct details.adv details.steps { background: var(--panel); }
+.acct details.adv.custom { border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); }
 
 /* Botón y menú de la cuenta */
 .account-btn .avatar.sm { pointer-events: none; }
