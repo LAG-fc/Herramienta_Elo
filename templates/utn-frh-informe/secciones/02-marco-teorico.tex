@@ -1,0 +1,62 @@
+% =====================================================================
+%  2. MARCO TEÓRICO — ecuaciones y modelos utilizados.
+% =====================================================================
+\section{Marco teórico}\label{sec:marco}
+
+\subsection{Fuerzas aerodinámicas sobre un perfil}
+La resultante aerodinámica por unidad de envergadura se descompone en la
+sustentación $L'$, perpendicular a la corriente libre, y la resistencia $D'$,
+paralela a ella (\cref{fig:fuerzas}). Ambas se adimensionalizan con la presión
+dinámica y la cuerda:
+\begin{equation}
+  q_\infty = \tfrac{1}{2}\,\rho\,V_\infty^{2},
+  \qquad
+  C_l = \frac{L'}{q_\infty\,c},
+  \qquad
+  C_d = \frac{D'}{q_\infty\,c}.
+  \label{eq:coeficientes}
+\end{equation}
+
+\begin{figure}[H]
+  \centering
+  \begin{tikzpicture}[>=Stealth, font=\small, scale=1.25]
+    % referencia horizontal y corriente libre
+    \draw[gray!60, dotted] (-0.6,0) -- (5.0,0);
+    \draw[->, thick, naranja] (-3.0,0) -- (-1.0,0) node[midway, above] {$V_\infty$};
+    % perfil (aproximado) con ángulo de ataque
+    \begin{scope}[rotate=-8]
+      \draw[fill=acento!10, draw=acento, thick]
+        (0,0) .. controls (0,0.36) and (1.3,0.52) .. (4,0)
+              .. controls (1.3,-0.52) and (0,-0.36) .. (0,0);
+      \draw[dashed, gray] (-0.4,0) -- (4.6,0) node[right, font=\footnotesize] {cuerda};
+      \coordinate (CA) at (1,0);
+    \end{scope}
+    \draw[->] (4.2,0) arc[start angle=0, end angle=-8, radius=4.2]
+      node[pos=0.5, right] {$\alpha$};
+    % fuerzas aplicadas en c/4
+    \fill (CA) circle (1.6pt) node[below=11pt, font=\footnotesize] {$c/4$};
+    \draw[->, very thick, acento] (CA) -- ++(0,2.0) node[above] {$L'$};
+    \draw[->, very thick, rojo]   (CA) -- ++(1.4,0) node[above right] {$D'$};
+  \end{tikzpicture}
+  \caption{Fuerzas aerodinámicas sobre un perfil con ángulo de ataque $\alpha$.}
+  \label{fig:fuerzas}
+\end{figure}
+
+\subsection{Número de Reynolds}
+El régimen del flujo queda caracterizado por el número de Reynolds basado en la cuerda:
+\begin{equation}
+  \Rey = \frac{\rho\,V_\infty\,c}{\mu}.
+  \label{eq:reynolds}
+\end{equation}
+
+\subsection{Teoría de perfil delgado}
+Representando el perfil por una lámina de vórtices sobre la línea media y
+aplicando la condición de Kutta en el borde de fuga, se obtiene para un perfil
+de curvatura arbitraria \cite{anderson2017}:
+\begin{align}
+  C_l &= 2\pi\left(\alpha - \alpha_{L=0}\right), \label{eq:cl}\\
+  C_{m,c/4} &= \frac{\pi}{4}\left(A_2 - A_1\right). \label{eq:cm}
+\end{align}
+Para un perfil simétrico la línea media coincide con la cuerda, por lo que
+$\alpha_{L=0} = 0$ y $A_1 = A_2 = 0$: la sustentación es proporcional al ángulo
+de ataque y el centro aerodinámico coincide con el cuarto de cuerda.

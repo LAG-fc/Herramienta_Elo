@@ -1,0 +1,40 @@
+% =====================================================================
+%  4. RESULTADOS Y DISCUSIÓN — gráficos, comparación y análisis.
+% =====================================================================
+\section{Resultados y discusión}\label{sec:resultados}
+
+La \cref{fig:cl-alfa} compara la recta teórica con los datos de referencia.
+En el rango lineal la diferencia es menor al \qty{5}{\percent}; la teoría no
+predice la pérdida porque no modela la separación de la capa límite.
+
+\begin{figure}[H]
+  \centering
+  \begin{tikzpicture}
+    \begin{axis}[
+        width=0.82\textwidth, height=7.2cm,
+        xlabel={Ángulo de ataque $\alpha$ [\unit{\degree}]},
+        ylabel={Coeficiente de sustentación $C_l$ [---]},
+        xmin=-2, xmax=20, ymin=-0.3, ymax=2.0,
+        legend pos=north west]
+      % Teoría de perfil delgado: C_l = 2*pi*alfa (alfa en grados -> radianes)
+      \addplot[acento, very thick, domain=-2:20, samples=2]
+        {2*pi*x*pi/180};
+      \addlegendentry{Teoría de perfil delgado}
+      % Datos de referencia (ILUSTRATIVOS: reemplazar por los datos del ensayo)
+      \addplot[naranja, thick, mark=*, mark size=1.8pt] coordinates {
+        (0,0.00) (2,0.22) (4,0.44) (6,0.65) (8,0.86) (10,1.06)
+        (12,1.24) (14,1.39) (15,1.45) (16,1.50) (17,1.30) (18,1.08)};
+      \addlegendentry{Datos de referencia (ilustrativos)}
+      \draw[gray, dashed] (axis cs:16,-0.3) -- (axis cs:16,2.0)
+        node[pos=0.93, left, font=\footnotesize] {pérdida};
+    \end{axis}
+  \end{tikzpicture}
+  \caption{Curva de sustentación del perfil NACA~0012: teoría frente a datos de referencia.}
+  \label{fig:cl-alfa}
+\end{figure}
+
+\begin{nota}[Importante]
+Los puntos naranjas son valores \emph{ilustrativos} incluidos para mostrar el
+formato del gráfico. Reemplazalos por los datos medidos en el ensayo o por una
+fuente publicada, como \cite{abbott1959}, citándola correctamente.
+\end{nota}
