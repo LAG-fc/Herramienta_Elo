@@ -33,7 +33,7 @@ export const GUIDE_URL = 'https://github.com/LAG-fc/Herramienta_Elo/blob/HEAD/do
 
 // Ajustes que viajan con el perfil (los de diseño de la ventana quedan en cada computadora)
 const SYNC_KEYS = ['theme', 'fontSize', 'wrap', 'keyboard', 'server', 'haltOnError', 'autoDelay', 'autoCompile',
-  'pdfInvert', 'driveAutosave', 'transformer', 'driveFolder', 'lastDriveFile'];
+  'pdfInvert', 'driveAutosave', 'driveFolder', 'lastDriveFile'];
 
 export const RE = {
   clientId: /^[\w-]+\.apps\.googleusercontent\.com$/,
@@ -468,7 +468,7 @@ function flowArt() {
 export function showEntry({ view = 'auto', dismissable = false } = {}) {
   if (entryEl) entryEl.remove();
   drive.preload({ force: true });
-  const behind = ['#topbar', '#workspace', '#statusbar', '#transformer'].map(s => document.querySelector(s)).filter(Boolean);
+  const behind = ['#topbar', '#workspace', '#statusbar'].map(s => document.querySelector(s)).filter(Boolean);
   return new Promise((resolve) => {
     const card = h('section', { class: 'entry-card', 'aria-live': 'polite' });
     const root = h('div', { id: 'entry', class: 'entry', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'AeroTeX: iniciar sesión' });
@@ -659,8 +659,7 @@ export function showEntry({ view = 'auto', dismissable = false } = {}) {
             h('span', { class: 'cap' }, 'Flujo potencial alrededor de un perfil de Joukowski · α = 6° · condición de Kutta')),
           h('ul', { class: 'entry-feats' },
             h('li', {}, icon('play'), h('span', {}, h('b', {}, 'Compilación sin límites'), ' de tiempo ni de palabras.')),
-            h('li', {}, icon('cloud'), h('span', {}, h('b', {}, 'Tus proyectos en tu Drive'), ', como .zip: compatibles con Overleaf.')),
-            h('li', {}, icon('transform'), h('span', {}, h('b', {}, 'Transformador a LaTeX'), ': de Word, Excel o la imagen de una tabla.')))),
+            h('li', {}, icon('cloud'), h('span', {}, h('b', {}, 'Tus proyectos en tu Drive'), ', como .zip: compatibles con Overleaf.')))),
         card),
       h('footer', { class: 'entry-foot' }, 'Tu cuenta de AeroTeX es tu cuenta de Google. AeroTeX no tiene servidor propio ni guarda contraseñas: tus proyectos y tus datos quedan en tu Google Drive.'));
 
